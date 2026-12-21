@@ -4544,6 +4544,20 @@ void CGameClientShell::HandleEvent(SDL_Event e)
 		}
 		return;
 	}
+#ifdef __APPLE__
+	// The macOS fullscreen button changes Windowed in the engine. The profile and display.cfg follow it.
+	if (e.type == SDL_WINDOWEVENT)
+	{
+		CUserProfile* pProfile = g_pProfileMgr->GetCurrentProfile();
+		const LTBOOL bWindowed = GetConsoleInt("Windowed", 1) != 0;
+		if (pProfile && pProfile->m_bWindowed != bWindowed)
+		{
+			pProfile->m_bWindowed = bWindowed;
+			SaveDisplaySettings();
+			pProfile->Save();
+		}
+	}
+#endif
 	if (e.type == SDL_MOUSEBUTTONDOWN)
 	{
 		if (e.button.button == SDL_BUTTON_LEFT)
@@ -4569,6 +4583,11 @@ void CGameClientShell::HandleEvent(SDL_Event e)
 	else if (e.type == SDL_MOUSEMOTION)
 	{
 		OnMouseMove(g_hMainWnd, e.button.x, e.button.y, 0);
+	}
+	// Retail 100e65b7 (WM_MOUSEWHEEL). A wheel event with y == 0 is a horizontal scroll, which retail does not handle.
+	else if (e.type == SDL_MOUSEWHEEL && e.wheel.y != 0)
+	{
+		OnMouseWheel(g_hMainWnd, e.wheel.y);
 	}
 	else if (e.type == SDL_TEXTINPUT)
 	{
@@ -4658,6 +4677,15 @@ void CGameClientShell::OnMouseMove(HWND hwnd, int x, int y, UINT keyFlags)
 	//g_mouseMgr.SetMousePos(x,y);
 
 	g_pInterfaceMgr->OnMouseMove(x,y);
+}
+
+// Retail 100e63d0: the wheel goes to the screen manager in each game state, one step for each event.
+void CGameClientShell::OnMouseWheel(HWND hwnd, int nDelta)
+{
+	if (nDelta > 0)
+		g_pInterfaceMgr->GetScreenMgr()->OnWheelUp();
+	else
+		g_pInterfaceMgr->GetScreenMgr()->OnWheelDown();
 }
 
 BOOL OnSetCursor(HWND hwnd, HWND hwndCursor, UINT codeHitTest, UINT msg)

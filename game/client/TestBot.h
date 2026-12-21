@@ -395,11 +395,17 @@ class CTestBot
 			int			nShieldShots;
 			bool		bHogWeapon = false;	// the hog rule chose the vector weapon (TestBotHog.cpp)
 			bool		bNoHog = false;
+			bool		bPeekNoCover = false;	// fight peek: the hog peek also with nocover (m05-02: no cover walks, but a step out of the hog sight)
 			int			nForceWeapon = -1;	// fight weapon <name>: the only weapon of the fight
 			float		fHogVectorFrom = 900.0f;	// fight hogvector <d>
 			float		fHogShotAt = -100.0f;	// the last time a hog could shoot the player
 			float		fHogShooterAt = -100.0f;	// the last time a hog within 3000 could shoot the player
 			bool		bHogWithdraw = false;	// the cover is a hog withdraw (TestBotHogs.cpp)
+			int			nPeekState = 0;	// the hog peek (TestBotHogPeek.cpp): 0 out, 1 to the hide spot and there, 2 back to the shot spot
+			float		fPeekShot = -100.0f, fPeekStep = -100.0f, fPeekSearch = -100.0f;
+			bool		bPeekHideFound = false;
+			LTVector	vPeekHide, vPeekShoot;
+			int			nPeeks = 0;
 			std::vector<LTVector>	aFriends;	// the characters that are not hostile, from the server (N lines)
 			std::map<int, bool>	mapBadWeapons;	// the weapons that a change did not select
 			bool		bWeaponsLogged;
@@ -670,6 +676,12 @@ class CTestBot
 		Status	HogTacticsCommand(const std::vector<std::string>& a, std::string& sResult);
 		int		HogTacticsWeapon(const std::string& sId);
 		bool	CanUseHogWeapon(int nWeapon, float fEnergy, int nShots) const;
+		// hogpeek on|off (TestBotHogPeek.cpp).
+		Status	HogPeekCommand(const std::vector<std::string>& a, std::string& sResult);
+		bool	FindHogHide(const LTVector& vPos, const LTVector& vDims, LTVector& vHide);
+		void	HoldMoveTo(const LTVector& vPos, const LTVector& vGoal);
+		bool	HogPeek(const std::string& sId, const LTVector& vPos, const LTVector& vDims, const ThreatInfo* pTarget, bool& bHoldFire);
+		bool	m_bHogPeek = true;	// hogpeek on: a step out of the hog sight between two shots
 		bool	m_bHogTactics = false;	// hogtactics on: the weapon of the hog duels (TestBotHogs.cpp)
 		bool	m_bHogBudget = false;	// hogbudget on: the energy budget of the hog rule
 		float	m_fFallDamageCap = 0.0f;	// falls <health>: the most health that a planned drop can cost
@@ -783,6 +795,8 @@ class CTestBot
 		// Holds the moves that walk the player in a flat world direction.
 		void	HoldDirection(const LTVector& vDir);
 		bool	HasLineOfFire(const LTVector& vFrom, const LTVector& vTo, HOBJECT hTarget) const;
+		void	LogHiddenShooter(const std::string& sId, HOBJECT hTarget);
+		Status	AimLinesCommand(const std::vector<std::string>& a, std::string& sResult);
 		// A character that is not hostile near the shot line or near its end: a miss or a bounce can kill it.
 		bool	FriendNearShot(const LTVector& vFrom, const LTVector& vTo, LTVector& vFriend) const;
 		// The weapons of the player with their retail data, one per line.
@@ -842,8 +856,10 @@ class CTestBot
 		bool		m_bReact;		// a hit on a walk or a wait starts a fight against the damager, also without "guard on"
 		float		m_fGuardRadius;
 		std::string	m_sGuardLeash;	// "guard on <radius> leash <units>": the leash of the guard fights (m10-04: a strafe into a trench corner)
+		std::string	m_sGuardHogVector;	// "guard on <radius> hogvector <d>": the hogvector of the guard fights (m05-02: the disc on a hog at 500 lost 60..140)
 		std::string	m_sGuardFriendGap;	// "guard on <radius> friendgap <units>": the friend margin of the guard fights (m10-02: mp02 near the first fight)
 		bool		m_bBlockAll;	// "block on": every fight (fight, guard, react) takes the power block mode
+		bool		m_bGuardPeek = false;	// "guard on <radius> peek": the guard fights take peek
 		bool		m_bGuardHold;	// "guard on <radius> hold": the guard fights take noretreat and nocover
 		bool		m_bGuardNoRezzer;	// "guard on <radius> norezzer": the guard fights go to no security rezzer
 		bool		m_bGuardDumps = false;	// "guard on <radius> dumps": after a guard fight with hits, take the core dumps with items that the player lacks
@@ -879,6 +895,30 @@ class CTestBot
 		// guard on <radius> dumps (TestBotDumpDetour.cpp).
 		bool	StartDumpDetour();
 		void	UpdateDumpDetour();
+		// loot on|off (TestBotLoot.cpp).
+		Status	LootCommand(const std::vector<std::string>& a, std::string& sResult);
+		bool	LootPick(const std::string& sId, const std::string& sThreats, std::string& sName, LTVector& vDump, std::string& sWhy);
+		bool	StartLoot(int nMode, float fPausedSince, const std::string& sFightResult);
+		void	UpdateLootWalk();
+		void	StartLootUse(const std::string& sName, const LTVector& vDump, const std::string& sWhy, const std::string& sWhen);
+		Status	UpdateLootDetour(std::string& sResult);
+		Status	EndLoot(std::string& sResult);
+		void	StopLoot(const std::string& sWhy);
+		bool		m_bLoot = true;
+		bool		m_bLootDetour = false;
+		bool		m_bLootUse = false;	// the detour uses a core dump (else it waits for the threats of the server)
+		bool		m_bLootFinish = false;	// a guard fight stopped the loot after a fight command: that command ends
+		int			m_nLootMode = 0;	// 1: a walk goes on after the loot; 2: a fight command ends after it
+		float		m_fLootPaused = 0.0f;
+		float		m_fLootPoll = -100.0f;
+		uint32		m_nLootRequest = 0;
+		uint32		m_nLootWalkRequest = 0;
+		int			m_nLootTaken = 0;
+		int			m_nLootHealth = 0, m_nLootEnergy = 0;
+		std::string	m_sLootFightResult;
+		Command		m_LootCmd;
+		std::set<std::string>	m_setLootTried;	// world/name: the core dumps that a loot detour took or tried
+		std::set<std::string>	m_setLootLogged;
 		void	EndAlarmDetour();
 		Status	SetAlarms(const std::vector<std::string>& aArgs, std::string& sResult);
 		void	LogAlarm(const std::string& sRezzer, const std::string& sState, const std::string& sText);
@@ -954,6 +994,7 @@ class CTestBot
 			float		fRadius = 2500.0f;	// the radius of each fight round
 			float		fDrift = 150.0f;	// farther than this from the point, the player walks back before a round
 			std::string	sMinHealth = "5";
+			std::vector<std::string>	aRoundArgs;	// nocover, peek, hogvector <d>: more options of each fight round
 			uint32		nObjRequest = 0;
 			float		fObjPoll = -100.0f;
 			bool		bFighting = false;
@@ -1212,6 +1253,12 @@ class CTestBot
 		void	ReleaseAll();
 
 		void	Log(const std::string& sId, const char* szStatus, const std::string& sText);
+		// The run recorder (LT_RECORD), in TestBotRecord.cpp.
+		void	RecordFrame();
+		void	RecordLog(const std::string& sId, const char* szStatus, const std::string& sText);
+		void	RecordPath(const Mover& move);
+		void	RecordDecision(const std::string& sId, const char* szKind, const std::string& sFields);
+		void	RecordSeen();
 		void	WriteStatus(bool bForce);
 		std::string	DescribeClient();
 

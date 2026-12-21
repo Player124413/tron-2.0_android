@@ -119,6 +119,8 @@ class CModelButeMgr : public CGameButeMgr
 		const char*		GetModelName(ModelId eModelId);
 		const char*		GetModelSoundTemplate(ModelId eModelId);
 		const char*		GetModelRezInFX(ModelId eModelId);
+		// The ClientFX that replaces the body of a character that a gib damage type kills.
+		const char*		GetModelGibFX(ModelId eModelId);
 		// Hit points that the core dump of a dead character of this model gives.
 		float			GetModelHitpointsDropped(ModelId eModelId);
 		const char*		GetModelAnimationMgr(ModelId eModelId);
@@ -232,6 +234,9 @@ class CModelButeMgr : public CGameButeMgr
 
 		uint8			GetNumDefaultAttachments(ModelId eModelId);
 		void			GetDefaultAttachment(ModelId eModelId, uint8 iAttachment, const char*& pszAttachmentPosition, const char*& pszAttachment);
+
+		// The attachment that the model uses in place of szAttachment, or szAttachment.
+		const char*		GetAttachmentSubstitution(ModelId eModelId, const char* szAttachment) const;
 
 		// PlayerView Attachment
 
@@ -580,6 +585,7 @@ class CModelButeMgr::CModel
 		char			m_szName[MAX_MODELBMGR_NAME_LEN];
 		char			m_szSoundTemplate[MAX_MODELBMGR_NAME_LEN];
 		char			m_szRezInFX[MAX_MODELBMGR_NAME_LEN] = "";
+		char			m_szGibFX[48] = "";	// Retail field size (OBJECT.LTO 0x100c4938).
 		float			m_fHitpointsDropped = 0.0f;
 		ModelSkeleton	m_eModelSkeleton;
 		ModelType		m_eModelType;
@@ -613,6 +619,7 @@ class CModelButeMgr::CModel
 
 		DEFAULT_ATTACHMENT_LIST	m_lstDefaultAttachments;
 		PLAYERVIEW_ATTACHMENT_LIST m_lstPVAttachments;
+		std::vector< std::pair<std::string, std::string> > m_lstAttachmentSubstitutions;
 };
 
 

@@ -1,5 +1,6 @@
 #include "Stdafx.h"
 #include "TestBot.h"
+#include "RunRecorder.h"
 #include "TestBotShared.h"
 #include "TestBotPercept.h"
 #include "MsgIDs.h"
@@ -35,6 +36,7 @@
 #include "TestBotSubs.h"
 #include "DuplicateSubDialog.h"
 #include "ActivateObjectFX.h"
+#include "SurfaceFunctions.h"
 #include <algorithm>
 #include <set>
 #include <map>
@@ -358,9 +360,11 @@ CTestBot::CTestBot()
 	m_fGuardRadius = 1500.0f;
 	m_bGuardNoRezzer = false;
 	m_bGuardHold = false;
+	m_bGuardPeek = false;
 	m_bBlockAll = false;
 	m_sGuardFriendGap.clear();
 	m_sGuardLeash.clear();
+	m_sGuardHogVector.clear();
 	m_nGuardRequest = 0;
 	m_fGuardPoll = m_fGuardQuietUntil = -100.0f;
 	m_nGuardHealth = 0;
@@ -399,6 +403,7 @@ void CTestBot::Log(const std::string& sId, const char* szStatus, const std::stri
 	{
 		if (sFlat[i] == '\n' || sFlat[i] == '\r') sFlat[i] = ' ';
 	}
+	RecordLog(sId, szStatus, sFlat);
 	std::string sLine = Format("LTBOT %s %s %s", sId.c_str(), szStatus, sFlat.c_str());
 	// The engine console line holds 512 characters. The log file gets the whole line.
 	g_pLTClient->CPrint("%.400s", sLine.c_str());
@@ -463,6 +468,7 @@ void CTestBot::Update()
 		UpdateSafeSpot();
 		if (!m_bReactRetreat) UpdateGuard();
 		if (!m_bGuardFight && !m_bAlarmDetour && !m_bReactRetreat && !OutrunStopsFight()) UpdateNotes();
+		if (!m_bGuardFight && !m_bAlarmDetour && !m_bReactRetreat && !m_bNoteDetour && !m_bDumpDetour && !m_bEnergyDetour && !OutrunStopsFight()) UpdateLootWalk();
 		UpdateAlarms();
 		UpdateEnergyKeep();
 		UpdateHurtLog();
@@ -474,6 +480,13 @@ void CTestBot::Update()
 			if (OutrunStopsFight()) sFight = OutrunText();
 			else eFight = UpdateFight(m_GuardCmd, sFight);
 			if (eFight == kRunning && GuardFightUseless(sFight)) eFight = kOk;
+			// On a failure screen the guard fight waits until its timeout. Then the next command (the load of the
+			// checkpoint) fails, and the driver drops the slot as "no live player" (campaign-chain12 F8, m06-02 slot 84).
+			if (eFight == kRunning && m_Fight.fNotPlaying >= 0.0f && Now() - m_Fight.fNotPlaying > 3.0f)
+			{
+				eFight = kOk;
+				sFight = "the game is not in play";
+			}
 			// A fight that lands no hit while the damager still hurts the player ends in a retreat, before the low health limit.
 			if (eFight == kRunning && !m_sGuardDamager.empty() && m_Fight.nHits == 0 && Now() - m_GuardCmd.fStart > 4.0f && Now() - m_fLastHurt < 1.0f)
 			{
@@ -517,9 +530,14 @@ void CTestBot::Update()
 					eStatus = kOk;
 					sResult = "guard fight: " + sFight;
 				}
-				else if (!StartDumpDetour())
+				else if (m_bLootDetour && m_nLootMode == 2)
 				{
-					RestartWalk(m_GuardCmd.fStart);
+					StopLoot("a guard fight came on the walk to the core dump");
+				}
+				else
+				{
+					if (m_bLootDetour) StopLoot("a guard fight came on the walk to the core dump");
+					if (!StartDumpDetour() && !StartLoot(1, m_GuardCmd.fStart, "")) RestartWalk(m_GuardCmd.fStart);
 				}
 			}
 		}
@@ -537,6 +555,7 @@ void CTestBot::Update()
 				ReleaseAll();
 				Log(m_ReactCmd.sId, eRetreat == kOk ? "ok" : "fail", "out of the line of fire: " + sRetreat);
 				m_bReactRetreat = false;
+				StopLoot("a retreat out of a line of fire came on the walk to the core dump");
 				RestartWalk(m_ReactCmd.fStart);
 			}
 		}
@@ -563,6 +582,16 @@ void CTestBot::Update()
 		{
 			UpdateDumpDetour();
 		}
+		else if (m_bLootFinish)
+		{
+			m_bLootFinish = false;
+			eStatus = kOk;
+			sResult = m_sLootFightResult;
+		}
+		else if (m_bLootDetour)
+		{
+			eStatus = UpdateLootDetour(sResult);
+		}
 		else if (m_bAlarmDetour)
 		{
 			eStatus = UpdateAlarmDetour(sResult);
@@ -574,6 +603,7 @@ void CTestBot::Update()
 		else
 		{
 			eStatus = UpdateCommand(m_Current, sResult);
+			if (eStatus == kOk && m_Current.sVerb == "fight" && sResult.compare(0, 17, "the world changed") != 0 && StartLoot(2, Now(), sResult)) eStatus = kRunning;
 		}
 		const std::string& v = m_Current.sVerb;
 		bool bDeathOk = v == "load" || v == "quickload" || v == "reset" || v == "state" || v == "log" || v == "wait";
@@ -595,7 +625,7 @@ void CTestBot::Update()
 			eStatus = kFail;
 			sResult = "the mission failed";
 		}
-		if (eStatus == kRunning && !m_bGuardFight && !m_bAlarmDetour && Now() - m_Current.fStart > m_Current.fTimeout)
+		if (eStatus == kRunning && !m_bGuardFight && !m_bAlarmDetour && !m_bLootDetour && Now() - m_Current.fStart > m_Current.fTimeout)
 		{
 			eStatus = kFail;
 			sResult = Format("timeout after %.0f s%s%s", m_Current.fTimeout, sResult.empty() ? "" : ": ", sResult.c_str());
@@ -611,6 +641,7 @@ void CTestBot::Update()
 	UpdateStall();
 	ApplyControls();
 	WriteStatus(false);
+	RecordFrame();
 }
 
 // A loss of health outside a fight and outside a guard poll: the log names the last damager on the server.
@@ -716,6 +747,7 @@ void CTestBot::UpdateGuard()
 	if (!m_bGuard && v == "wait") bWalk = true;
 	const bool bHurtOnly = !bWalk && HurtOnlyWait(v);
 	if (bHurtOnly) bWalk = true;
+	if (m_bLootDetour && m_bLootUse) bWalk = true;
 	if ((!m_bGuard && !m_bReact) || m_bGuardFight || !bWalk || !IsPlaying() || g_pPlayerMgr->IsPlayerDead())
 	{
 		m_nGuardRequest = 0;
@@ -800,7 +832,9 @@ void CTestBot::UpdateGuard()
 			if (m_bGuardHold) { m_GuardCmd.aArgs.push_back("noretreat"); m_GuardCmd.aArgs.push_back("nocover"); }
 			if (!m_sGuardFriendGap.empty()) { m_GuardCmd.aArgs.push_back("friendgap"); m_GuardCmd.aArgs.push_back(m_sGuardFriendGap); }
 			if (!m_sGuardLeash.empty()) { m_GuardCmd.aArgs.push_back("leash"); m_GuardCmd.aArgs.push_back(m_sGuardLeash); }
-			m_GuardCmd.sLine = "fight " + m_GuardCmd.aArgs[0] + " nochase minhealth 10" + (m_bGuardNoRezzer ? " norezzer" : "") + (m_bGuardHold ? " noretreat nocover" : "") + (m_sGuardFriendGap.empty() ? "" : " friendgap " + m_sGuardFriendGap) + (m_sGuardLeash.empty() ? "" : " leash " + m_sGuardLeash);
+			if (!m_sGuardHogVector.empty()) { m_GuardCmd.aArgs.push_back("hogvector"); m_GuardCmd.aArgs.push_back(m_sGuardHogVector); }
+			if (m_bGuardPeek) m_GuardCmd.aArgs.push_back("peek");
+			m_GuardCmd.sLine = "fight " + m_GuardCmd.aArgs[0] + " nochase minhealth 10" + (m_bGuardNoRezzer ? " norezzer" : "") + (m_bGuardHold ? " noretreat nocover" : "") + (m_sGuardFriendGap.empty() ? "" : " friendgap " + m_sGuardFriendGap) + (m_sGuardLeash.empty() ? "" : " leash " + m_sGuardLeash) + (m_sGuardHogVector.empty() ? "" : " hogvector " + m_sGuardHogVector) + (m_bGuardPeek ? " peek" : "");
 			m_GuardCmd.fStart = Now();
 			m_GuardCmd.fTimeout = 120.0f;
 			m_GuardCmd.fStageTime = m_GuardCmd.fStart;
@@ -968,6 +1002,7 @@ void CTestBot::UpdateCinematic()
 
 void CTestBot::FinishCommand(Status eStatus, const std::string& sResult)
 {
+	m_bLootDetour = m_bLootUse = m_bLootFinish = false;
 	Log(m_Current.sId, eStatus == kOk ? "ok" : "fail", sResult);
 	if (m_Current.sVerb == "ride")
 	{
@@ -1590,6 +1625,7 @@ bool CTestBot::Replan(Mover& move, const std::string& sWhy)
 	if (move.bVolumes && move.nAIPlans < kMaxAIPlans + kMaxOffPlan)
 	{
 		Log(sId, "info", Format("replan %d from (%.0f %.0f %.0f): %s; ask the AI volume path again", move.nOffPlan, vFeet.x, vFeet.y, vFeet.z, sWhy.c_str()));
+		RecordDecision(sId, "replan", Format(",\"p\":[%.0f,%.0f,%.0f],\"plan\":\"volumes\",\"why\":", vFeet.x, vFeet.y, vFeet.z) + RunRecorder::Quote(sWhy));
 		RequestAIPath(move);
 		return true;
 	}
@@ -1602,6 +1638,7 @@ bool CTestBot::Replan(Mover& move, const std::string& sWhy)
 		return false;
 	}
 	Log(sId, "info", Format("replan %d from (%.0f %.0f %.0f): %s; the grid plans the walk again, ", move.nOffPlan, vFeet.x, vFeet.y, vFeet.z, sWhy.c_str()) + move.sNote);
+	RecordDecision(sId, "replan", Format(",\"p\":[%.0f,%.0f,%.0f],\"plan\":\"grid\",\"why\":", vFeet.x, vFeet.y, vFeet.z) + RunRecorder::Quote(sWhy));
 	move.eMode = Mover::kGrid;
 	SetPath(move, aPath);
 	return true;
@@ -1694,6 +1731,7 @@ void CTestBot::SetPath(Mover& move, const std::vector<TestBotNav::PathPoint>& aP
 		sPoints += Format(" %s%s(%.0f %.0f %.0f)", aPath[i].bJump ? "jump " : "", aPath[i].cKind == 'd' ? "drop " : (aPath[i].cKind == 'r' ? "door " : (aPath[i].cKind == 'l' ? "ladder " : "")), aPath[i].vPos.x, aPath[i].vPos.y, aPath[i].vPos.z);
 	}
 	Log(m_bCurrent ? m_Current.sId : "-", "info", Format("path of %u points:%s%s", (unsigned)aPath.size(), sPoints.c_str(), aPath.size() > 40 ? " ..." : ""));
+	RecordPath(move);
 }
 
 // A grid path from the feet of the player. The note of the move tells the result.
@@ -2817,6 +2855,7 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 	if (v == "leanlines") return LeanLines(cmd, a, sResult);
 	if (v == "enemies") return LogEnemies(cmd, a, sResult);
 	if (v == "cross") return Cross(cmd, a, sResult);
+	if (v == "aimlines") return AimLinesCommand(a, sResult);
 	if (v == "seen")
 	{
 		// seen [why] [<x> <y> <z> ...]: the AIs and the Finders that would see the player on each floor point (default: the feet).
@@ -2846,12 +2885,15 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 		m_bGuardNoRezzer = std::find(a.begin(), a.end(), std::string("norezzer")) != a.end();
 		m_bGuardDumps = std::find(a.begin(), a.end(), std::string("dumps")) != a.end();
 		m_bGuardHold = std::find(a.begin(), a.end(), std::string("hold")) != a.end();
+		m_bGuardPeek = std::find(a.begin(), a.end(), std::string("peek")) != a.end();
 		std::vector<std::string>::const_iterator itGap = std::find(a.begin(), a.end(), std::string("friendgap"));
 		m_sGuardFriendGap = itGap != a.end() && itGap + 1 != a.end() ? *(itGap + 1) : std::string();
 		std::vector<std::string>::const_iterator itLeash = std::find(a.begin(), a.end(), std::string("leash"));
 		m_sGuardLeash = itLeash != a.end() && itLeash + 1 != a.end() ? *(itLeash + 1) : std::string();
-		sResult = m_bGuard ? Format("guard on within %.0f%s%s%s", m_fGuardRadius, m_bGuardNoRezzer ? ", no rezzer" : "", m_bGuardHold ? ", hold" : "",
-			m_sGuardLeash.empty() ? "" : (", leash " + m_sGuardLeash).c_str()) : std::string("guard off");
+		std::vector<std::string>::const_iterator itHog = std::find(a.begin(), a.end(), std::string("hogvector"));
+		m_sGuardHogVector = itHog != a.end() && itHog + 1 != a.end() && IsNumber(*(itHog + 1)) ? *(itHog + 1) : std::string();
+		sResult = m_bGuard ? Format("guard on within %.0f%s%s%s%s", m_fGuardRadius, m_bGuardNoRezzer ? ", no rezzer" : "", m_bGuardHold ? ", hold" : "",
+			m_sGuardLeash.empty() ? "" : (", leash " + m_sGuardLeash).c_str(), m_sGuardHogVector.empty() ? "" : (", hogvector " + m_sGuardHogVector).c_str()) + (m_bGuardPeek ? ", peek" : "") : std::string("guard off");
 		return kOk;
 	}
 	if (v == "immune")
@@ -2895,6 +2937,8 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 		return kOk;
 	}
 	if (v == "hogtactics") return HogTacticsCommand(a, sResult);
+	if (v == "loot") return LootCommand(a, sResult);
+	if (v == "hogpeek") return HogPeekCommand(a, sResult);
 	if (v == "aura") return AuraCommand(a, sResult);
 	if (v == "tilewait") return TileWaitCommand(cmd, a, sResult);
 	if (v == "hop") return HopCommand(cmd, a, sResult);
@@ -2924,13 +2968,14 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 	}
 	if (v == "subs" && !a.empty())
 	{
-		// subs auto [combat|stealth] [yamp] [first <name>] [wait]: in the subroutines screen, as the player does with the mouse:
+		// subs auto [combat|stealth] [yamp] [first <name>] [skip <name>] [wait]: in the subroutines screen, as the player does with the mouse:
 		// keep the better copy in the duplicate dialog, start the procedurals, choose the memory, spend the build
 		// points, then compile. With yamp, YAmp comes first. With wait, the bot waits for the procedurals and does it again.
 		TestBotSubs::Profile eProfile = TestBotSubs::kCombat;
 		bool bWait = false;
 		bool bYAmp = false;
 		std::vector<std::string> aFirst;
+		std::vector<std::string> aSkip;
 		bool bHealth = false;
 		for (size_t i = 1; i < a.size(); ++i)
 		{
@@ -2940,6 +2985,8 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 				bYAmp = true;
 			else if (Lower(a[i]) == "first" && i + 1 < a.size())
 				aFirst.push_back(a[++i]);
+			else if (Lower(a[i]) == "skip" && i + 1 < a.size())
+				aSkip.push_back(a[++i]);
 			else if (Lower(a[i]) == "health")
 				bHealth = true;
 			else if (!TestBotSubs::ParseProfile(a[i], eProfile))
@@ -2955,6 +3002,7 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 		}
 		TestBotSubs::SetKeepYAmp(bYAmp);
 		TestBotSubs::SetFirst(aFirst);
+		TestBotSubs::SetSkip(aSkip);
 		TestBotSubs::SetHealthFirst(bHealth);
 		CScreenMgr* pScreenMgr = g_pInterfaceMgr->GetScreenMgr();
 		const bool bScreen = g_pInterfaceMgr->GetGameState() == GS_SCREEN && pScreenMgr->GetCurrentScreenID() == SCREEN_ID_SUBROUTINES;
@@ -3050,6 +3098,7 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 	if (v == "subs")
 	{
 		// The subroutines of the player (name, build, state, slot, corrupt cells; slot -1 is the library), then the procedurals and the primitives.
+		// A subroutine with procedural progress shows it as d<part done>, and w when a procedural works on it.
 		static const char* const s_aBuilds[] = { "alpha", "beta", "gold" };
 		static const char* const s_aStates[] = { "okay", "foreign", "corrupt", "unusable", "deleted" };
 		const PlayerSubroutineArray& subs = g_pSubroutineMgr->GetPlayerSubroutines();
@@ -3060,6 +3109,8 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 			sResult += Format("%s%s %s %s %d c%d", sResult.empty() ? "" : ", ", pSub->pTronSubroutine->szName,
 				pSub->eVersion < LAST_VERSION ? s_aBuilds[pSub->eVersion] : "?", pSub->eState < SUBSTATE_LAST ? s_aStates[pSub->eState] : "?", pSub->nSlot,
 				pSub->nCorruptCells);
+			if (pSub->fPercentDone != 0.0f || pSub->bWorking)
+				sResult += Format(" d%.2f%s", pSub->fPercentDone, pSub->bWorking ? " w" : "");
 		}
 		sResult = "subs [" + sResult + "] procs [";
 		bool bFirstProc = true;
@@ -3532,12 +3583,14 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 	if (v == "install" || v == "optimize" || v == "escape")
 	{
 		// install <sub>: open the subroutines screen, install the subroutine from the library, close.
-		// optimize <sub>: in the screen that an optimizer opened, drop the subroutine on the optimizer, close.
+		// optimize <sub>...: in the screen that an optimizer opened, drop the first subroutine of the list that the optimizer takes, close.
 		// escape: close the open screen.
 		CScreenMgr* pScreenMgr = g_pInterfaceMgr->GetScreenMgr();
 		bool bScreen = g_pInterfaceMgr->GetGameState() == GS_SCREEN && pScreenMgr->GetCurrentScreenID() == SCREEN_ID_SUBROUTINES;
 		CScreenSubroutines* pScreen = (CScreenSubroutines*)pScreenMgr->GetScreenFromID(SCREEN_ID_SUBROUTINES);
 		std::string sSub = a.empty() ? "" : a[0];
+		if (v == "optimize" && cmd.nStage == 2 && cmd.nValue >= 0 && cmd.nValue < (int)a.size())
+			sSub = a[cmd.nValue];
 		if (v == "escape")
 		{
 			if (IsPlaying()) return kOk;
@@ -3563,9 +3616,16 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 				sResult = "needs a subroutine name";
 				return kFail;
 			}
-			if (!g_pSubroutineMgr->FindOwnedSubroutine(sSub.c_str()))
+			cmd.nValue = -1;
+			for (size_t i = 0; i < a.size() && (v == "optimize" || i == 0); ++i)
+				if (g_pSubroutineMgr->FindOwnedSubroutine(a[i].c_str()))
+				{
+					cmd.nValue = (int)i;
+					break;
+				}
+			if (cmd.nValue < 0)
 			{
-				sResult = "the player does not have " + sSub;
+				sResult = a.size() > 1 && v == "optimize" ? "the player has none of these subroutines" : "the player does not have " + sSub;
 				return kFail;
 			}
 			if (v == "install" && g_pSubroutineMgr->FindInstalledSubroutine(sSub.c_str()))
@@ -3593,8 +3653,22 @@ CTestBot::Status CTestBot::UpdateCommand(Command& cmd, std::string& sResult)
 				}
 				return kRunning;
 			}
-			bool bDone = v == "install" ? pScreen->InstallByName(sSub.c_str()) : pScreen->OptimizeByName(sSub.c_str());
-			cmd.sValue = bDone ? "" : (v == "install" ? "no free run of system memory, or not in the library" : "the optimizer does not take it");
+			bool bDone = false;
+			if (v == "install")
+				bDone = pScreen->InstallByName(sSub.c_str());
+			else
+			{
+				// The optimizer refuses a gold build, a foreign copy and a subroutine that is not in the screen: try the next name.
+				for (size_t i = 0; i < a.size() && !bDone; ++i)
+				{
+					bDone = pScreen->OptimizeByName(a[i].c_str());
+					if (bDone)
+						cmd.nValue = (int)i;
+					else if (a.size() > 1)
+						Log(cmd.sId, "info", "optimize: the optimizer does not take " + a[i]);
+				}
+			}
+			cmd.sValue = bDone ? "" : (v == "install" ? "no free run of system memory, or not in the library" : a.size() > 1 ? "the optimizer takes none of them" : "the optimizer does not take it");
 			pScreen->Escape();
 			cmd.nStage = 2;
 			return kRunning;
@@ -5378,6 +5452,103 @@ bool CTestBot::HasLineOfFire(const LTVector& vFrom, const LTVector& vTo, HOBJECT
 	return pChar && pChar->GetServerObj() == hTarget;
 }
 
+// Logs once a fight, for an AI that can shoot the player but has no aim point, what the client ray hits on each aim line.
+void CTestBot::LogHiddenShooter(const std::string& sId, HOBJECT hTarget)
+{
+	const ThreatInfo* pThreat = ThreatOf(hTarget);
+	if (!pThreat || !pThreat->bCanShoot) return;
+	const std::string sKey = "hidden shooter " + pThreat->sName;
+	if (m_Fight.mapLogged[sKey]) return;
+	m_Fight.mapLogged[sKey] = true;
+	LTVector vPos, vDims, vHead;
+	g_pLTClient->GetObjectPos(hTarget, &vPos);
+	g_pPhysicsLT->GetObjectDims(hTarget, &vDims);
+	const LTVector vEye = GetEyePos();
+	std::vector<LTVector> aPoints;
+	if (HeadAimPoint(hTarget, vHead)) aPoints.push_back(vHead);
+	static const float s_aHeights[] = { 0.3f, 0.6f, 0.0f, -0.4f, 0.8f };
+	for (size_t i = 0; i < sizeof(s_aHeights) / sizeof(s_aHeights[0]); ++i) aPoints.push_back(vPos + LTVector(0.0f, vDims.y * s_aHeights[i], 0.0f));
+	std::string s;
+	for (size_t i = 0; i < aPoints.size(); ++i)
+	{
+		IntersectQuery query;
+		IntersectInfo info;
+		query.m_From = vEye;
+		query.m_To = aPoints[i];
+		query.m_Flags = INTERSECT_OBJECTS | IGNORE_NONSOLID | INTERSECT_HPOLY;
+		query.m_FilterFn = IgnorePlayerFilter;
+		if (!g_pLTClient->IntersectSegment(&query, &info)) { s += " | clear"; continue; }
+		uint32 nType = OT_NORMAL;
+		if (info.m_hObject) g_pCommonLT->GetObjectType(info.m_hObject, &nType);
+		s += Format(" | %s at (%.0f %.0f %.0f) %.0f from the eye, surface %d", nType == OT_WORLDMODEL ? "world model" : (info.m_hObject ? "object" : "world"),
+			info.m_Point.x, info.m_Point.y, info.m_Point.z, info.m_Point.Dist(vEye), (int)GetSurfaceType(info));
+	}
+	Log(sId, "info", Format("%s at %.0f can shoot the player, but no aim line is clear (head, then heights 0.3 0.6 0 -0.4 0.8 of the half height):%s",
+		pThreat->sName.c_str(), pThreat->fDist, s.c_str()));
+}
+
+CTestBot::Status CTestBot::AimLinesCommand(const std::vector<std::string>& a, std::string& sResult)
+{
+	// aimlines <ai x y z> <x y z>...: for each floor point, the aim lines of FindAimPoint from the eye at that point to the
+	// character nearest to the AI position: head, the five centre heights, then the two sides (one half width) at 0.3 and
+	// at the head. '+' clear, '.' blocked.
+	if (a.size() < 6 || a.size() % 3 != 0)
+	{
+		sResult = "usage: aimlines <ai x y z> <x y z>...";
+		return kFail;
+	}
+	const LTVector vAI((float)atof(a[0].c_str()), (float)atof(a[1].c_str()), (float)atof(a[2].c_str()));
+	HOBJECT hTarget = LTNULL;
+	float fNearest = 96.0f;
+	CSpecialFXList* pList = g_pGameClientShell->GetSFXMgr()->GetFXList(SFX_CHARACTER_ID);
+	for (int i = 0; pList && i < pList->GetSize(); ++i)
+	{
+		CCharacterFX* pChar = (CCharacterFX*)(*pList)[i];
+		if (!pChar || pChar->m_cs.bIsPlayer || !pChar->GetServerObj()) continue;
+		LTVector vPos;
+		g_pLTClient->GetObjectPos(pChar->GetServerObj(), &vPos);
+		if (vPos.Dist(vAI) < fNearest)
+		{
+			fNearest = vPos.Dist(vAI);
+			hTarget = pChar->GetServerObj();
+		}
+	}
+	if (!hTarget)
+	{
+		sResult = Format("no character within 96 of (%.0f %.0f %.0f)", vAI.x, vAI.y, vAI.z);
+		return kFail;
+	}
+	LTVector vPlayer, vPlayerDims, vPos, vDims, vHead;
+	GetPlayerPos(vPlayer, vPlayerDims);
+	const float fEye = GetEyePos().y - (vPlayer.y - vPlayerDims.y);
+	g_pLTClient->GetObjectPos(hTarget, &vPos);
+	g_pPhysicsLT->GetObjectDims(hTarget, &vDims);
+	const bool bHead = HeadAimPoint(hTarget, vHead);
+	sResult = Format("character at (%.0f %.0f %.0f), half dims (%.0f %.0f), head %s:", vPos.x, vPos.y, vPos.z, vDims.x, vDims.y, bHead ? "found" : "none");
+	static const float s_aHeights[] = { 0.3f, 0.6f, 0.0f, -0.4f, 0.8f };
+	for (size_t p = 3; p + 2 < a.size(); p += 3)
+	{
+		const LTVector vEye((float)atof(a[p].c_str()), (float)atof(a[p + 1].c_str()) + fEye, (float)atof(a[p + 2].c_str()));
+		LTVector vSide = vPos - vEye;
+		vSide = LTVector(-vSide.z, 0.0f, vSide.x);
+		if (vSide.MagSqr() > 1.0f) vSide.Normalize();
+		vSide *= vDims.x;
+		std::vector<LTVector> aAims;
+		aAims.push_back(bHead ? vHead : vPos);
+		for (size_t i = 0; i < sizeof(s_aHeights) / sizeof(s_aHeights[0]); ++i) aAims.push_back(vPos + LTVector(0.0f, vDims.y * s_aHeights[i], 0.0f));
+		const LTVector vChest = vPos + LTVector(0.0f, vDims.y * 0.3f, 0.0f);
+		const LTVector vTop = bHead ? vHead : vPos + LTVector(0.0f, vDims.y * 0.8f, 0.0f);
+		aAims.push_back(vChest - vSide);
+		aAims.push_back(vChest + vSide);
+		aAims.push_back(vTop - vSide);
+		aAims.push_back(vTop + vSide);
+		std::string sLines;
+		for (size_t i = 0; i < aAims.size(); ++i) sLines += HasLineOfFire(vEye, aAims[i], hTarget) ? '+' : '.';
+		sResult += Format(" %s %s %s %s;", a[p].c_str(), a[p + 1].c_str(), a[p + 2].c_str(), sLines.c_str());
+	}
+	return kOk;
+}
+
 bool CTestBot::FriendNearShot(const LTVector& vFrom, const LTVector& vTo, LTVector& vFriend) const
 {
 	// A program walks about 100 units in the flight of a disc: in m04-02 one walked from 60..100 off the line onto it, and the mission failed.
@@ -5673,6 +5844,7 @@ void CTestBot::ReadThreats()
 				}
 			}
 		}
+		RecordSeen();
 		// A dead AI leaves the list: its last health counts as damage.
 		std::map<std::string, float> mapNow;
 		for (size_t i = 0; i < m_Fight.aEnemies.size(); ++i) mapNow[m_Fight.aEnemies[i].sName] = m_Fight.aEnemies[i].fHealth;
@@ -6339,6 +6511,7 @@ CTestBot::Status CTestBot::UpdateFightStep(Command& cmd, std::string& sResult)
 		if (!FindAimPoint(hObj, vAim))
 		{
 			nHidden++;
+			if (!m_bClassic) LogHiddenShooter(m_bGuardFight ? m_GuardCmd.sId : cmd.sId, hObj);
 			continue;
 		}
 		LTVector vFriend;
@@ -7182,11 +7355,13 @@ CTestBot::Status CTestBot::UpdateFightStep(Command& cmd, std::string& sResult)
 		cmd.move.eState = Mover::kIdle;
 		float fBack = m_fYaw + MATH_PI;
 		LTVector vFwd(sinf(m_fYaw), 0.0f, cosf(m_fYaw));
-		if ((bSpread || FlatDist(vPos, vBestAim) < fKeepMin) && HasFloorAhead(LTVector(sinf(fBack), 0.0f, cosf(fBack))) && InLeash(LTVector(sinf(fBack), 0.0f, cosf(fBack)))) Hold(COMMAND_ID_REVERSE);
+		bool bPeekHold = false;
+		const bool bPeeking = HogPeek(cmd.sId, vPos, vDims, pBestThreat, bPeekHold);
+		if (!bPeeking && (bSpread || FlatDist(vPos, vBestAim) < fKeepMin) && HasFloorAhead(LTVector(sinf(fBack), 0.0f, cosf(fBack))) && InLeash(LTVector(sinf(fBack), 0.0f, cosf(fBack)))) Hold(COMMAND_ID_REVERSE);
 		// A step moves the eye at the release: the bot stands still to throw at a Finder.
-		else if (FlatDist(vPos, vBestAim) > fKeepMax && HasFloorAhead(vFwd) && !bFinderTarget && (!m_Fight.bLeashSet || InLeash(vFwd))) Hold(COMMAND_ID_FORWARD);
+		else if (!bPeeking && FlatDist(vPos, vBestAim) > fKeepMax && HasFloorAhead(vFwd) && !bFinderTarget && (!m_Fight.bLeashSet || InLeash(vFwd))) Hold(COMMAND_ID_FORWARD);
 		// The AIs strafe when a target aims at them (DodgeVector): the bot does the same against an enemy that can shoot it.
-		if (bDodging || bLineBlocked || (pBestThreat && pBestThreat->bCanShoot) || nShooters > 0)
+		if (!bPeeking && (bDodging || bLineBlocked || (pBestThreat && pBestThreat->bCanShoot) || nShooters > 0))
 		{
 			// The AIs aim at the place of the player, without a lead: a long strafe in one direction makes them miss. A turn
 			// at a regular time brings the player back to the place they aimed at.
@@ -7230,7 +7405,7 @@ CTestBot::Status CTestBot::UpdateFightStep(Command& cmd, std::string& sResult)
 			{
 				Hold(COMMAND_ID_FIRING);
 			}
-			else if (fNow - m_Fight.fLastShot > fGunGap && !ShieldShotHeld(cmd.sId, pBestThreat))
+			else if (fNow - m_Fight.fLastShot > fGunGap && !bPeekHold && !ShieldShotHeld(cmd.sId, pBestThreat))
 			{
 				m_Fight.fLastShot = fNow;
 				m_Fight.nShots++;
@@ -7317,7 +7492,7 @@ std::string CTestBot::FightCounts() const
 	return Format("%d target changes, %d shots, %d hits, %.0f damage dealt, %.0f health lost, %.0f s, release %.2f s, aim error %.0f, "
 		"%d waits, %d holds for a ready block, %d blocks, %d dodges, %d retreats, %d rezzers disabled, %d cone dodges, %d ball escapes, %d disc impacts: %d wall, %d enemy (%d blocked), %d other character, %d releases, %d throws held for the line, %d lock blocks, %d throws at a Finder, %d recalls, health lost to: %s, %d throws at the head, %d shield shots", m_Fight.nTargetChanges, m_Fight.nShots, m_Fight.nHits, m_Fight.fDamageDealt,
 		m_Fight.fHealthLost, Now() - m_Fight.fStartTime, fRelease, fAimError, m_Fight.nWaits, m_Fight.nClipHolds, m_Fight.nBlocks, m_Fight.nDodges, m_Fight.nRetreats, m_Fight.nRezzers, m_Fight.nConeDodges, m_Fight.nBallEscapes,
-		m_Fight.aImpacts[0] - m_Fight.aImpactBase[0], m_Fight.aImpacts[1] - m_Fight.aImpactBase[1], m_Fight.aImpacts[2] - m_Fight.aImpactBase[2], m_Fight.aImpacts[5] - m_Fight.aImpactBase[5], m_Fight.aImpacts[3] - m_Fight.aImpactBase[3], m_Fight.nReleases, m_Fight.nLineHeld, m_Fight.nLockBlocks, m_Fight.nFinderShots, m_Fight.nRecalls, sLostTo.empty() ? "-" : sLostTo.c_str(), m_Fight.nHeadShots, m_Fight.nShieldShots) + LeanCounts() + PowerBlockCounts();
+		m_Fight.aImpacts[0] - m_Fight.aImpactBase[0], m_Fight.aImpacts[1] - m_Fight.aImpactBase[1], m_Fight.aImpacts[2] - m_Fight.aImpactBase[2], m_Fight.aImpacts[5] - m_Fight.aImpactBase[5], m_Fight.aImpacts[3] - m_Fight.aImpactBase[3], m_Fight.nReleases, m_Fight.nLineHeld, m_Fight.nLockBlocks, m_Fight.nFinderShots, m_Fight.nRecalls, sLostTo.empty() ? "-" : sLostTo.c_str(), m_Fight.nHeadShots, m_Fight.nShieldShots) + LeanCounts() + PowerBlockCounts() + (m_Fight.nPeeks > 0 ? Format(", %d hog peeks", m_Fight.nPeeks) : std::string());
 }
 
 std::string CTestBot::ClipText(const std::string& sName) const

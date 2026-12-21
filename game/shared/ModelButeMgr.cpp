@@ -49,6 +49,7 @@ static char s_szBuffer[1024];
 	#define MODELBMGR_MODEL_ANIMATION							"Animation"
 	#define MODELBMGR_MODEL_ATTACHMENT							"DefaultAttachment"
 	#define MODELBMGR_MODEL_PVATTACHMENT						"PlayerViewAttachment"
+	#define MODELBMGR_MODEL_ATTACHMENTSUBSTITUTION				"AttachmentSubstitution"
 	#define MODELBMGR_MODEL_CANBECARRIED						"CanBeCarried"
 	#define MODELBMGR_MODEL_AIIGNOREBODY						"AIIgnoreBody"
 	#define MODELBMGR_MODEL_UNALERTDAMAGEMOD					"UnalertDamageFactor"	
@@ -583,6 +584,7 @@ LTBOOL CModelButeMgr::Init(const char* szAttributeFile)
 		m_buteMgr.GetString(s_aTagName, MODELBMGR_MODEL_NAME,m_aModels[iModel].m_szName,MAX_MODELBMGR_NAME_LEN);
  		m_buteMgr.GetString(s_aTagName, MODELBMGR_MODEL_SOUND_TEMPLATE,m_aModels[iModel].m_szSoundTemplate,MAX_MODELBMGR_NAME_LEN);
 		m_buteMgr.GetString(s_aTagName, "RezInFX", "", m_aModels[iModel].m_szRezInFX, MAX_MODELBMGR_NAME_LEN);
+		m_buteMgr.GetString(s_aTagName, "GibFX", "", m_aModels[iModel].m_szGibFX, sizeof(m_aModels[iModel].m_szGibFX));
 		m_aModels[iModel].m_fHitpointsDropped = (float)m_buteMgr.GetDouble(s_aTagName, "HitpointsDropped", 0.0);
         m_aModels[iModel].m_eModelSkeleton = (ModelSkeleton)(uint8)m_buteMgr.GetInt(s_aTagName, MODELBMGR_MODEL_SKELETON);
         m_aModels[iModel].m_eModelType = (ModelType)(uint8)m_buteMgr.GetInt(s_aTagName, MODELBMGR_MODEL_TYPE);
@@ -682,6 +684,26 @@ LTBOOL CModelButeMgr::Init(const char* szAttributeFile)
 			m_aModels[iModel].m_lstDefaultAttachments.push_back( das );
 
 			iAttachment++;
+		}
+
+		// Retail 0x100c4ac7: "AttachmentSubstitution<n>" = "<attachment>, <attachment of this model>".
+
+		uint32 iSubstitution = 0;
+		while ( true )
+		{
+			sprintf( s_aAttName, "%s%d", MODELBMGR_MODEL_ATTACHMENTSUBSTITUTION, iSubstitution );
+			m_buteMgr.GetString( s_aTagName, s_aAttName, "", szTemp, 64 );
+			if( !m_buteMgr.Success() )
+				break;
+
+			const char* szFrom = strtok( szTemp, ", " );
+			const char* szTo = szFrom ? strtok( LTNULL, ", " ) : LTNULL;
+			if ( szFrom && szTo )
+			{
+				m_aModels[iModel].m_lstAttachmentSubstitutions.emplace_back( szFrom, szTo );
+			}
+
+			++iSubstitution;
 		}
 
 		// Get the player view attachment...
@@ -975,6 +997,16 @@ const char* CModelButeMgr::GetModelRezInFX(ModelId eModelId)
 	if(eModelId >= 0 && eModelId < m_cModels)
 	{
 		return m_aModels[eModelId].m_szRezInFX;
+	}
+
+	return "";
+}
+
+const char* CModelButeMgr::GetModelGibFX(ModelId eModelId)
+{
+	if(eModelId >= 0 && eModelId < m_cModels)
+	{
+		return m_aModels[eModelId].m_szGibFX;
 	}
 
 	return "";
@@ -1888,6 +1920,24 @@ void CModelButeMgr::GetDefaultAttachment(ModelId eModelId, uint8 iAttachment, co
 		pszAttachmentPosition = m_aModels[eModelId].m_lstDefaultAttachments[iAttachment].szAttachmentPosition;
 		pszAttachment = m_aModels[eModelId].m_lstDefaultAttachments[iAttachment].szAttachment;
 	}
+}
+
+// Retail 0x100c6cd0.
+const char* CModelButeMgr::GetAttachmentSubstitution(ModelId eModelId, const char* szAttachment) const
+{
+	if ( eModelId < 0 || eModelId >= m_cModels || !szAttachment )
+	{
+		return szAttachment;
+	}
+
+	for ( const auto& substitution : m_aModels[eModelId].m_lstAttachmentSubstitutions )
+	{
+		if ( stricmp( substitution.first.c_str(), szAttachment ) == 0 )
+		{
+			return substitution.second.c_str();
+		}
+	}
+	return szAttachment;
 }
 
 uint8 CModelButeMgr::GetNumPlayerViewAttachments( ModelId eModelId )

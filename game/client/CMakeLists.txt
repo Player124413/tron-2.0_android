@@ -53,6 +53,7 @@ add_library(${PROJECT_NAME} SHARED
     base/CMoveMgr.cpp
     ../shared/CommonUtilities.cpp
     ../shared/CRC32.cpp
+    ../shared/RunRecorder.cpp
     base/Credits.cpp
     base/CursorMgr.cpp
     base/DamageFXMgr.cpp
@@ -326,6 +327,7 @@ add_library(${PROJECT_NAME} SHARED
     TestBotNav.cpp
     TestBotPercept.cpp
     TestBotPose.cpp
+    TestBotRecord.cpp
     TestBotSubs.cpp
     TestBotAlarms.cpp
     TestBotPostload.cpp
@@ -333,6 +335,8 @@ add_library(${PROJECT_NAME} SHARED
     TestBotLean.cpp
     TestBotCover.cpp
     TestBotDumpDetour.cpp
+    TestBotLoot.cpp
+    TestBotHogPeek.cpp
     TestBotDuplicate.cpp
     TestBotNearGoal.cpp
     TestBotBlock.cpp

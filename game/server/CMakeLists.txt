@@ -172,6 +172,7 @@ add_library(${PROJECT_NAME} SHARED
     base/Controller.cpp
     base/CoopMissionMgr.cpp
     ../shared/CRC32.cpp
+    ../shared/RunRecorder.cpp
     ../shared/DamageTypes.cpp
     base/DeathMatchMissionMgr.cpp
     base/DeathScene.cpp
@@ -393,6 +394,7 @@ add_library(${PROJECT_NAME} SHARED
     TestBotServer.cpp
     TestBotAIPath.cpp
     TestBotThreats.cpp
+    RunRecorderServer.cpp
     TestBotSandbox.cpp)
 
 # Android loads the modules with dlopen by bare soname out of the APK's native library directory, so

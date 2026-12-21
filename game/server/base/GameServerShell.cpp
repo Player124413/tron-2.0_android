@@ -69,6 +69,7 @@
 #include <algorithm>
 
 #include "lith_random.hpp"
+#include "RunRecorderServer.h"
 
 #define MAX_CLIENT_NAME_LENGTH		100
 #define CLIENT_PING_UPDATE_RATE		3.0f
@@ -98,6 +99,7 @@
 
 
 extern CAIInformationVolumeMgr* g_pAIInformationVolumeMgr;
+extern CAIPlayerInfoVolumeMgr* g_pAIPlayerInfoVolumeMgr;
 
 // Stuff to create a GameServerShell.
 
@@ -845,6 +847,8 @@ void CGameServerShell::OnClientExitWorld(HCLIENT hClient)
 
 void CGameServerShell::PreStartWorld(bool bSwitchingWorlds)
 {
+	RunRecorderServer::OnPreStartWorld();
+
 	// Make sure the client doesn't hold a pause on us.
 	ClientPauseGame( false );
 
@@ -3577,6 +3581,11 @@ void CGameServerShell::Update(LTFLOAT timeElapsed)
 	if( g_pAIInformationVolumeMgr )
 	{
 		g_pAIInformationVolumeMgr->UpdateDebugRendering( g_ShowInfoVolumesTrack.GetFloat() );
+	}
+
+	if( g_pAIPlayerInfoVolumeMgr )
+	{
+		g_pAIPlayerInfoVolumeMgr->UpdateDebugRendering( g_ShowInfoVolumesTrack.GetFloat() );
 	}
 
 	if( g_pAINodeMgr )
