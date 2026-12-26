@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 #include <vector>
 #include <jni.h>
 #include <mutex>
@@ -17,7 +18,7 @@ namespace {
 using namespace TouchLayout;
 enum Kind { Menu, Stick, Look, Button, Pause, Skip, F1 };
 struct Control { float x,y,r; bool enabled; }; // x<0 is an offset from the right edge
-constexpr unsigned count=23;
+constexpr unsigned count=30;
 Control controls[count] = {
  { .24f,.73f,.20f,true }, {-.18f,.66f,.125f,true}, {-.43f,.80f,.095f,true},
  {-.43f,.55f,.095f,true}, {-.18f,.39f,.085f,true}, {-.14f,.16f,.10f,true},
@@ -26,7 +27,9 @@ Control controls[count] = {
  { .55f,.16f,.055f,true}, { .69f,.16f,.055f,true}, { .83f,.16f,.055f,true},
  { .97f,.16f,.055f,true}, {1.11f,.16f,.055f,true}, {1.25f,.16f,.055f,true},
  {-.42f,.18f,.075f,true}, {-.85f,.48f,.07f,true}, {-.64f,.40f,.07f,true},
- { .45f,.32f,.065f,true}, { .27f,.16f,.065f,true}, { .40f,.16f,.055f,true}
+ { .45f,.32f,.065f,true}, { .27f,.16f,.065f,true}, { .40f,.16f,.055f,true},
+ {-.22f,.28f,.055f,true}, {-.38f,.28f,.055f,true}, {-.54f,.28f,.055f,true},
+ {-.70f,.28f,.055f,true}, {-.86f,.28f,.055f,true}, {-1.02f,.28f,.055f,true}, {-1.18f,.28f,.055f,true}
 };
 std::mutex configMutex;
 Control requested[count];
@@ -47,24 +50,24 @@ float controlX(const Control &c, float aspect) {
 float controlY(const Control &c) {
     return c.r >= .5f ? .5f : std::clamp(c.y, c.r, 1.0f - c.r);
 }
-unsigned controlBit(unsigned i) { return 1u << (i+3); }
+uint64_t controlBit(unsigned i) { return uint64_t{1} << (i+3); }
 
-struct Finger { SDL_FingerID id; Kind kind; unsigned action; float x, y; };
+struct Finger { SDL_FingerID id; Kind kind; uint64_t action; float x, y; };
 std::vector<Finger> fingers;
 std::vector<SDL_Event> pending;
 int width=0, height=0;
-unsigned held=0, latched=0;
+uint64_t held=0, latched=0;
 // Primary controls remain visible; secondary actions open only on demand.
-// Keep the on-screen controller deliberately small: move + fire, jump, use and pause.
-// Reload, defence, weapon switching, dialogue choices and other situational actions live
-// behind the single expandable button.
-bool secondary(unsigned i) { return i==4 || i==6 || i==7 || i==8 || i==9 || i==10 || (i>=11 && i<=20); }
+// Movement, fire, jump, use, pause, crouch and defend/block are always available.
+// Weapon selection, mission utilities and other less frequent actions live behind the
+// single expandable button.
+bool secondary(unsigned i) { return i==4 || i==8 || i==9 || i==10 || (i>=11 && i<=20) || (i>=23 && i<=29); }
 std::atomic<int> stickX1000{0}, stickY1000{0};
 std::atomic<bool> zoomOn{false}, zoomPulse{false};
-constexpr unsigned ZoomBit = 1u << (18+3);
+constexpr uint64_t ZoomBit = uint64_t{1} << (18+3);
 bool gameplay() { return g_CV_CursorCenter != 0; } // same signal as the web port
 
-void setAction(unsigned bit, bool down) {
+void setAction(uint64_t bit, bool down) {
     if (down) {
         if (!(held & bit)) {
             if (bit == ZoomBit) { zoomOn.store(!zoomOn.load()); zoomPulse.store(true); }
@@ -156,7 +159,9 @@ void event(const SDL_Event *e) {
         if (e->type==SDL_FINGERMOTION) {
             if (f.kind==Menu) mouse(x,y,SDL_MOUSEMOTION);
             else if (f.kind==Stick && height>0) updateStick(x,y);
-            else if (f.kind==Look) {
+            else if (f.kind==Look || (f.kind==Button && f.action==controlBit(1))) {
+                // Moving a finger while holding fire steers the guided disc without needing
+                // a second finger. Other touch zones keep their normal hold behavior.
                 SDL_Event m{}; m.type=SDL_MOUSEMOTION;
                 m.motion.xrel=int(std::lround((x-f.x)*width)); m.motion.yrel=int(std::lround((y-f.y)*height));
                 pending.push_back(m);
@@ -187,8 +192,8 @@ extern "C" void lt_android_touch_pump() {
     pending.clear();
 }
 extern "C" void lt_android_touch_actions(uint8_t *actions) {
-    unsigned active=held|latched; latched=0;
-    struct Mapping { unsigned bit; int command; };
+    uint64_t active=held|latched; latched=0;
+    struct Mapping { uint64_t bit; int command; };
     const Mapping map[]={{Forward,COMMAND_ID_FORWARD},{Back,COMMAND_ID_REVERSE},{Left,COMMAND_ID_STRAFE_LEFT},
         {Right,COMMAND_ID_STRAFE_RIGHT},{controlBit(1),COMMAND_ID_FIRING},{controlBit(2),COMMAND_ID_JUMP},
         {controlBit(3),COMMAND_ID_ACTIVATE},{controlBit(4),COMMAND_ID_RELOAD},
@@ -198,7 +203,11 @@ extern "C" void lt_android_touch_actions(uint8_t *actions) {
         {controlBit(11),COMMAND_ID_CHOOSE_1},{controlBit(12),COMMAND_ID_CHOOSE_2},
         {controlBit(13),COMMAND_ID_CHOOSE_3},{controlBit(14),COMMAND_ID_CHOOSE_4},
         {controlBit(15),COMMAND_ID_CHOOSE_5},{controlBit(16),COMMAND_ID_CHOOSE_6},
-        {controlBit(17),COMMAND_ID_VIEW_EMAIL},{controlBit(19),COMMAND_ID_TOGGLE_LC_CAMERA}};
+        {controlBit(17),COMMAND_ID_VIEW_EMAIL},{controlBit(19),COMMAND_ID_TOGGLE_LC_CAMERA},
+        {controlBit(23),COMMAND_ID_HOLSTER},{controlBit(24),COMMAND_ID_MISSION},
+        {controlBit(25),COMMAND_ID_ZOOM_IN},{controlBit(26),COMMAND_ID_ZOOM_OUT},
+        {controlBit(27),COMMAND_ID_QUICKSAVE},{controlBit(28),COMMAND_ID_QUICKLOAD},
+        {controlBit(29),COMMAND_ID_DEFEND_MODIFIER}};
     for (const Mapping &m:map) if (active&m.bit) actions[m.command]=1;
     if (zoomPulse.exchange(false)) actions[COMMAND_ID_ZOOM_IN]=1;
 }

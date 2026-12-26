@@ -290,6 +290,6 @@ Android will not update an existing installation signed by a different key. Prev
 
 ### Compact controls and universal APK
 
-The default in-game view keeps movement, fire, jump, use, reload, pause, crouch, defend, next weapon and subroutines visible. Tap **•••** for choices 1–6, previous weapon, skip and other less frequent controls; tap it again to close. The same editor still moves, resizes and hides controls. With **Touch controls: OFF** in the launcher, gameplay touch input and overlay are disabled, but touchscreen taps still work in game menus.
+The default in-game view keeps movement, fire, jump, use, pause, crouch and defend/block visible. Tap **•••** for choices 1–6, holster, mission/tasks, separate zoom in/out, quick save/load, disc-attack modifier and other less frequent controls; tap it again to close. While holding Fire, drag that finger to steer a guided disc. F1 remains available on the Tron Level interface. The same editor still moves, resizes and hides controls. With **Touch controls: OFF** in the launcher, gameplay touch input and overlay are disabled, but touchscreen taps still work in game menus.
 
 The standard Android build now packages both `arm64-v8a` and `armeabi-v7a` into one APK and verifies all required native modules for each ABI. ARMv7 has compiled but still needs testing on a 32-bit device. The same signing-certificate requirement for updates described above remains in force.

@@ -42,7 +42,11 @@ int main() {
     for (auto &v:actions) v=0;
     lt_android_touch_actions(actions);
     check(actions[COMMAND_ID_FORWARD] && actions[COMMAND_ID_STRAFE_LEFT] && actions[COMMAND_ID_FIRING],"multitouch fire");
-    finger(SDL_FINGERUP,1,.12f/1.8f,.61f); finger(SDL_FINGERUP,2,(1.8f-.18f)/1.8f,.66f);
+    events.clear();
+    finger(SDL_FINGERMOTION,2,(1.8f-.15f)/1.8f,.68f);
+    check(!events.empty() && events.back().type==SDL_MOUSEMOTION && events.back().motion.xrel==30 && events.back().motion.yrel==20,
+        "dragging the held fire finger steers the guided disc");
+    finger(SDL_FINGERUP,1,.12f/1.8f,.61f); finger(SDL_FINGERUP,2,(1.8f-.15f)/1.8f,.68f);
     for (auto &v:actions) v=0;
     lt_android_touch_actions(actions);
     check(!actions[COMMAND_ID_FORWARD] && !actions[COMMAND_ID_FIRING],"release");
@@ -128,6 +132,17 @@ int main() {
     events.clear();
     finger(SDL_FINGERDOWN,30,.45f/aspect,.32f); finger(SDL_FINGERUP,30,.45f/aspect,.32f);
     check(events.size()==2 && events[0].type==SDL_KEYDOWN && events[0].key.keysym.scancode==SDL_SCANCODE_SPACE && events[1].type==SDL_KEYUP,"skip sends Space");
+    // The utility row maps every newly requested touch control to its retail command.
+    const int utilityCommands[]={COMMAND_ID_HOLSTER,COMMAND_ID_MISSION,COMMAND_ID_ZOOM_IN,
+        COMMAND_ID_ZOOM_OUT,COMMAND_ID_QUICKSAVE,COMMAND_ID_QUICKLOAD,COMMAND_ID_DEFEND_MODIFIER};
+    const float utilityX[]={-.22f,-.38f,-.54f,-.70f,-.86f,-1.02f,-1.18f};
+    for(int i=23;i<=29;++i) {
+        const float x=(aspect+utilityX[i-23])/aspect;
+        finger(SDL_FINGERDOWN,100+i,x,.28f); finger(SDL_FINGERUP,100+i,x,.28f);
+        for(auto &v:actions) v=0;
+        lt_android_touch_actions(actions);
+        check(actions[utilityCommands[i-23]],"utility touch button maps to its game command");
+    }
     // F1 remains visible and tappable on the in-game subroutine interface, where other controls hide.
     events.clear(); g_CV_CursorCenter=0; lt_android_touch_update(reinterpret_cast<SDL_Window*>(1));
     check(Java_org_tron2_android_TronActivity_nativeShowF1(nullptr,nullptr)==JNI_TRUE,"F1 remains visible on game interface screens");
