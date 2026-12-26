@@ -61,7 +61,6 @@ uint64_t held=0, latched=0;
 // Movement, fire, jump, use, pause, crouch and defend/block are always available.
 // Weapon selection, mission utilities and other less frequent actions live behind the
 // single expandable button.
-bool secondary(unsigned i) { return i==4 || i==8 || i==9 || i==10 || (i>=11 && i<=20) || (i>=23 && i<=29); }
 std::atomic<int> stickX1000{0}, stickY1000{0};
 std::atomic<bool> zoomOn{false}, zoomPulse{false};
 constexpr uint64_t ZoomBit = uint64_t{1} << (18+3);

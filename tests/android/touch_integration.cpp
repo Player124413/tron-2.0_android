@@ -50,8 +50,8 @@ int main() {
     for (auto &v:actions) v=0;
     lt_android_touch_actions(actions);
     check(!actions[COMMAND_ID_FORWARD] && !actions[COMMAND_ID_FIRING],"release");
-    finger(SDL_FINGERDOWN,3,.5f,.3f); finger(SDL_FINGERMOTION,3,.6f,.3f);
-    check(!events.empty() && events.back().type==SDL_MOUSEMOTION && events.back().motion.xrel==180,"look motion");
+    finger(SDL_FINGERDOWN,3,.35f,.50f); finger(SDL_FINGERMOTION,3,.45f,.50f);
+    check(!events.empty() && events.back().type==SDL_MOUSEMOTION && events.back().motion.xrel==180,"look motion in a free touch area");
     // A tap shorter than a frame must still be delivered once to the game.
     finger(SDL_FINGERDOWN,4,(1.8f-.43f)/1.8f,.80f);
     finger(SDL_FINGERUP,4,(1.8f-.43f)/1.8f,.80f);
