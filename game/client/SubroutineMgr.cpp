@@ -35,6 +35,10 @@
 #include "RetailStrings.h"
 #include "RatingMgr.h"
 #include "ClientUtilities.h"
+#include "DeathmatchPowerupShared.h"
+#include "ProfileMgr.h"
+#include "PlayerMgr.h"
+#include "ClientWeaponMgr.h"
 
 #define SUBROUTINE_TAG				"Subroutine"
 
@@ -1009,6 +1013,9 @@ void CSubroutineMgr::RemoveDuplicateCopies()
 	}
 }
 
+// Retail 0x1009d95c.
+static const int kDerezSlot = 20;
+
 void CSubroutineMgr::GivePlayerSubroutine(char * name, char * state, char * condition)
 {
 	// Get a pointer to the subroutine template, if any
@@ -1060,6 +1067,10 @@ void CSubroutineMgr::GivePlayerSubroutine(char * name, char * state, char * cond
 	if (nReplacedSlot >= 0 && pPlayerSub->eState != SUBSTATE_CORRUPT && pPlayerSub->eVersion >= eReplacedVersion)
 		pPlayerSub->nSlot = nReplacedSlot;
 
+	// Retail 0x1009d94f: in Derez and Team Derez each subroutine is installed at once, at the same place.
+	if (IsDerezGame())
+		pPlayerSub->nSlot = kDerezSlot;
+
 	m_PlayerSubroutineArray.push_back(pPlayerSub);
 
 	// send a message that this subroutine has been successfully acquired
@@ -1069,25 +1080,14 @@ void CSubroutineMgr::GivePlayerSubroutine(char * name, char * state, char * cond
 	// the name), then the "subroutines" ping.
 	if (!IsMultiplayerGame())
 	{
-		const int kAcquiredId = 3247;
-		const int kAcquiredUnknownId = 3249;
-		char szMsg[512] = "";
-		if (pPlayerSub->eState == SUBSTATE_FOREIGN)
-			LoadRetailString(kAcquiredUnknownId, szMsg, sizeof(szMsg));
-		else
-		{
-			char szName[128] = "";
-			if (!LoadRetailString(pSub->nNameId, szName, sizeof(szName)))
-				SAFE_STRCPY(szName, pSub->szName);
-			FormatRetailText(kAcquiredId, szMsg, sizeof(szMsg), szName);
-		}
-		TextColorRuns runs;
-		g_pPickupMsgs->AddMessage(StripTextColorTags(szMsg, runs).c_str(), "");
+		ShowAcquiredMessage(pPlayerSub);
 		((CTronHUDMgr*)g_pHUDMgr)->GetPings()->AddPing("subroutines");
 
 		// Retail 100944e1: the change of the installed set takes effect at once.
 		Compile();
 	}
+	else if (IsDerezGame())
+		Compile();
 /*
 	char szName[64];
 	LoadString(nNameId,szName,sizeof(szName));
@@ -1097,6 +1097,90 @@ void CSubroutineMgr::GivePlayerSubroutine(char * name, char * state, char * cond
 	FormatString(IDS_GEARPICKUP,szMsg,sizeof(szMsg),szName);
 	g_pPickupMsgs->AddMessage(szMsg,pGear->szIcon);
 */
+}
+
+// Retail 10094438: the pickup message, 3249 for a foreign subroutine, else 3247 with the name.
+void CSubroutineMgr::ShowAcquiredMessage(const PlayerSubroutine *pPlayerSub)
+{
+	const int kAcquiredId = 3247;
+	const int kAcquiredUnknownId = 3249;
+	const TronSubroutine *pSub = pPlayerSub->pTronSubroutine;
+	char szMsg[512] = "";
+	if (pPlayerSub->eState == SUBSTATE_FOREIGN)
+		LoadRetailString(kAcquiredUnknownId, szMsg, sizeof(szMsg));
+	else
+	{
+		char szName[128] = "";
+		if (!LoadRetailString(pSub->nNameId, szName, sizeof(szName)))
+			SAFE_STRCPY(szName, pSub->szName);
+		FormatRetailText(kAcquiredId, szMsg, sizeof(szMsg), szName);
+	}
+	TextColorRuns runs;
+	g_pPickupMsgs->AddMessage(StripTextColorTags(szMsg, runs).c_str(), "");
+}
+
+void CSubroutineMgr::OnDeathmatchPowerup(uint8 nType)
+{
+	if (nType >= DMPowerup::kNumTypes)
+	{
+		g_pLTClient->CPrint("OnDeathmatchPowerup: unknown type %d.", (int)nType);
+		return;
+	}
+
+	// The Ball and the Blaster are primitives: the client gives the primitive and the line
+	// 3247 with the weapon name (4007, 4010). The other types give the gold subroutine.
+	if (nType == DMPowerup::kBall || nType == DMPowerup::kBlaster)
+	{
+		const bool bBall = (nType == DMPowerup::kBall);
+		GivePlayerPrimitive(const_cast<char*>(bBall ? "Ball" : "mesh"));
+		char szName[128] = "";
+		char szMsg[512] = "";
+		LoadRetailString(bBall ? 4007 : 4010, szName, sizeof(szName));
+		FormatRetailText(3247, szMsg, sizeof(szMsg), szName);
+		TextColorRuns runs;
+		g_pPickupMsgs->AddMessage(StripTextColorTags(szMsg, runs).c_str(), "");
+	}
+	else
+	{
+		const size_t nBefore = m_PlayerSubroutineArray.size();
+		GivePlayerSubroutine(const_cast<char*>(DMPowerup::kTypeNames[nType]), const_cast<char*>("gold"), const_cast<char*>("Normal"));
+		if (m_PlayerSubroutineArray.size() > nBefore)
+			ShowAcquiredMessage(m_PlayerSubroutineArray.back());
+	}
+
+	if (nType > DMPowerup::kLastWeapon)
+		return;
+
+	// Retail 0x1009e780 and 0x1009e810: the weapon priority of each weapon type. With the profile
+	// option AutoWeaponSwitch, the player changes to the new weapon if its priority is higher.
+	static const int kPriority[DMPowerup::kLastWeapon + 1] = { 1, 5, 8, 4, 6, 9, 2, 7, 3 };
+	const WEAPON *pWeapon = g_pWeaponMgr->GetWeapon(DMPowerup::kWeaponNames[nType]);
+	if (!pWeapon)
+	{
+		g_pLTClient->CPrint("OnDeathmatchPowerup: no weapon %s.", DMPowerup::kWeaponNames[nType]);
+		return;
+	}
+	CUserProfile *pProfile = g_pProfileMgr ? g_pProfileMgr->GetCurrentProfile() : LTNULL;
+	if (pProfile && !pProfile->m_bAutoWeaponSwitch)
+		return;
+
+	int nCurrentPriority = 0;
+	CClientWeaponMgr *pWeaponMgr = g_pPlayerMgr ? g_pPlayerMgr->GetClientWeaponMgr() : LTNULL;
+	IClientWeaponBase *pCurrent = pWeaponMgr ? pWeaponMgr->GetCurrentClientWeapon() : LTNULL;
+	const WEAPON *pCurrentWeapon = pCurrent ? pCurrent->GetWeapon() : LTNULL;
+	for (int i = 0; pCurrentWeapon && i <= DMPowerup::kLastWeapon; ++i)
+	{
+		if (!stricmp(pCurrentWeapon->szName, DMPowerup::kWeaponNames[i]))
+			nCurrentPriority = kPriority[i];
+	}
+	if (kPriority[nType] <= nCurrentPriority)
+		return;
+	if (!pWeaponMgr || !pWeaponMgr->CanChangeToWeapon((uint8)pWeapon->nId))
+	{
+		g_pLTClient->CPrint("Can not change to weapon: %d", pWeapon->nId);
+		return;
+	}
+	g_pPlayerMgr->ChangeWeapon((uint8)pWeapon->nId);
 }
 
 void CSubroutineMgr::PopulateSubroutineScreen()
@@ -1497,6 +1581,45 @@ void CSubroutineMgr::ResetPrimitives()
 		(*iter)->bPlayerHasThis = !stricmp((*iter)->szName, "hands");
 	}
 	g_pLTClient->CPrint("ResetPrimitives: the player keeps only the hands primitive.");
+}
+
+// Retail 0x100af600..0x100afc00 (message 0xc1): the digit i in the memory string is the place of the default subroutine
+// i, and becomes a free block. The player owns the subroutines of lstFreeSubs, but they are not installed.
+void CSubroutineMgr::SetLevelDefaults(std::string sMemory, const std::vector<DefaultSubroutine>& lstSubs, const std::vector<DefaultSubroutine>& lstFreeSubs)
+{
+	std::vector<int> lstPlaces(lstSubs.size(), -1);
+	for (size_t c = 0; c < sMemory.size(); c++)
+	{
+		if (sMemory[c] < '0' || sMemory[c] > '9')
+			continue;
+		const size_t nSub = sMemory[c] - '0';
+		if (nSub < lstPlaces.size())
+			lstPlaces[nSub] = (int)c;
+		sMemory[c] = '.';
+	}
+	SetSystemMemoryConfiguration(sMemory.c_str());
+	for (size_t i = 0; i < lstSubs.size(); i++)
+	{
+		GivePlayerSubroutine(const_cast<char*>(lstSubs[i].sName.c_str()), const_cast<char*>(lstSubs[i].sVersion.c_str()), const_cast<char*>("normal"));
+		PlayerSubroutine* pSub = const_cast<PlayerSubroutine*>(FindOwnedSubroutine(lstSubs[i].sName.c_str()));
+		if (!pSub || lstPlaces[i] < 0)
+		{
+			g_pLTClient->CPrint("SetLevelDefaults: the subroutine %s has no place in the memory. It is not installed.", lstSubs[i].sName.c_str());
+			continue;
+		}
+		pSub->nSlot = (29 - (lstPlaces[i] - (int)pSub->eVersion + 2)) % kMemorySlots;
+	}
+	for (const DefaultSubroutine& sub : lstFreeSubs)
+		GivePlayerSubroutine(const_cast<char*>(sub.sName.c_str()), const_cast<char*>(sub.sVersion.c_str()), const_cast<char*>("normal"));
+	Compile();
+}
+
+// Retail 0x10121110.
+void CSubroutineMgr::ResetMultiplayerInventory()
+{
+	ResetPlayerInventory();
+	ResetPrimitives();
+	Compile();
 }
 
 bool CSubroutineMgr::DoesPlayerHavePrimitive(char * name)

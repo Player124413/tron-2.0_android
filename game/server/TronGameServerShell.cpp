@@ -18,6 +18,10 @@
 #include "Body.h"
 #include "TestBotServer.h"
 #include "RunRecorderServer.h"
+#include "DiscArenaRules.h"
+#include "DerezRules.h"
+#include "LightCycleMPRules.h"
+#include "ServerMissionMgr.h"
 
 // ----------------------------------------------------------------------- //
 //
@@ -64,6 +68,12 @@ void CTronGameServerShell::PreStartWorld(bool bSwitchingWorlds)
 {
 	CGameServerShell::PreStartWorld(bSwitchingWorlds);
 	m_LightCycleMgr.ClearWorld();
+	if (m_pDiscArenaRules)
+		m_pDiscArenaRules->OnLevelEnd();
+	if (m_pDerezRules)
+		m_pDerezRules->OnLevelEnd();
+	if (m_pLightCycleMPRules)
+		m_pLightCycleMPRules->OnLevelEnd();
 }
 
 // ----------------------------------------------------------------------- //
@@ -119,6 +129,65 @@ void CTronGameServerShell::OnMessage(HCLIENT hSender, ILTMessage_Read *pMsg)
 		case MID_PLAYER_USE_ENERGY:	HandleUseEnergy	(hSender, pMsg);	break;
 		case MID_LIGHT_CYCLE_INFO:	m_LightCycleMgr.HandleClientMessage(hSender, pMsg);	break;
 		case MID_TESTBOT:	TestBotServer::OnMessage(hSender, pMsg);	break;
+		case MID_DISC_ARENA:
+			if (m_pDerezRules)
+			{
+				if (!m_pDerezRules->OnMessage(hSender, pMsg))
+					g_pLTServer->CPrint("Derez: a client message 200 with an unknown sub id. The message is ignored.");
+				break;
+			}
+			if (m_pLightCycleMPRules)
+			{
+				m_pLightCycleMPRules->OnMessage(hSender, pMsg);
+				break;
+			}
+			if (!m_pDiscArenaRules || !m_pDiscArenaRules->OnMessage(hSender, pMsg))
+				g_pLTServer->CPrint("DiscArena: a client message 200 without Disc Arena rules, or with an unknown sub id. The message is ignored.");
+			break;
+		case MID_PLAYER_RESPAWN:
+			if (m_pDiscArenaRules)
+			{
+				CPlayerObj* pPlayer = (CPlayerObj*)g_pLTServer->GetClientUserData(hSender);
+				if (pPlayer && pPlayer->CanRespawn())
+					m_pDiscArenaRules->OnRespawnRequest(pPlayer);
+			}
+			else if (m_pDerezRules)
+			{
+				CPlayerObj* pPlayer = (CPlayerObj*)g_pLTServer->GetClientUserData(hSender);
+				if (pPlayer && pPlayer->CanRespawn())
+					m_pDerezRules->OnRespawnRequest(pPlayer);
+			}
+			else
+				CGameServerShell::OnMessage(hSender, pMsg);
+			break;
+		case MID_CLIENT_LOADED:
+		{
+			CPlayerObj* pPlayer = (CPlayerObj*)g_pLTServer->GetClientUserData(hSender);
+			const bool bFirstLoad = pPlayer && !pPlayer->IsClientLoaded();
+			CGameServerShell::OnMessage(hSender, pMsg);
+			if (m_pDerezRules)
+				m_pDerezRules->OnClientLoaded(pPlayer, bFirstLoad);
+			if (m_pLightCycleMPRules)
+				m_pLightCycleMPRules->OnClientLoaded(pPlayer);
+			break;
+		}
+		case MID_PLAYER_MULTIPLAYER_INIT:
+			if (m_pLightCycleMPRules)
+				m_pLightCycleMPRules->MoveToSpectatorPoint((CPlayerObj*)g_pLTServer->GetClientUserData(hSender));
+			CGameServerShell::OnMessage(hSender, pMsg);
+			// Retail 0x100d5cc0 calls 0x1005eec0 one time, after the respawn. The client can send MID_CLIENT_LOADED more than one time.
+			if (m_pDerezRules || m_pDiscArenaRules)
+			{
+				if (CTronPlayerObj* pPlayer = (CTronPlayerObj*)g_pLTServer->GetClientUserData(hSender))
+					pPlayer->SendLevelDefaults();
+			}
+			if (m_pDiscArenaRules)
+				m_pDiscArenaRules->OnPlayerAdded((CPlayerObj*)g_pLTServer->GetClientUserData(hSender));
+			if (m_pLightCycleMPRules)
+				m_pLightCycleMPRules->OnPlayerAdded((CPlayerObj*)g_pLTServer->GetClientUserData(hSender));
+			if (m_pDerezRules)
+				m_pDerezRules->OnPlayerAdded((CPlayerObj*)g_pLTServer->GetClientUserData(hSender));
+			break;
 		default: CGameServerShell::OnMessage(hSender,pMsg);
 	}
 }
@@ -130,6 +199,12 @@ void CTronGameServerShell::Update(LTFLOAT timeElapsed)
 
 	// Now update the light cycle manager
 	m_LightCycleMgr.Update();
+	if (m_pDiscArenaRules)
+		m_pDiscArenaRules->Update();
+	if (m_pDerezRules)
+		m_pDerezRules->Update();
+	if (m_pLightCycleMPRules)
+		m_pLightCycleMPRules->Update();
 	TestBotServer::Update();
 	RunRecorderServer::Update(timeElapsed);
 }
@@ -193,6 +268,12 @@ bool CTronGameServerShell::DropInventoryObject(Body* pBody)
 	if(!pBody)
 		return false;
 
+	// Retail 0x1005ea6f: no core dump for a character without items and without energy.
+	// Retail 0x1005eb1b: a character without energy gives no hit points either.
+	const bool bHasEnergy = pBody->GetEnergy() != 0.0f;
+	if( !bHasEnergy && pBody->GetTronItems().empty() )
+		return false;
+
 	// Check the position of the object
 	LTVector vPos;
 	g_pLTServer->GetObjectPos(pBody->m_hObject,&vPos);
@@ -214,7 +295,7 @@ bool CTronGameServerShell::DropInventoryObject(Body* pBody)
 			// Fill out the inventory
 			pObj->SetInventory(pBody->GetInventory());
 			pObj->SetTronItems(pBody->GetTronItems());
-			pObj->Init(pBody->GetEnergy(), g_pModelButeMgr->GetModelHitpointsDropped(pBody->GetModelId()));
+			pObj->Init(pBody->GetEnergy(), bHasEnergy ? g_pModelButeMgr->GetModelHitpointsDropped(pBody->GetModelId()) : 0.0f);
 			return true;
 		}
 		else
@@ -230,4 +311,95 @@ bool CTronGameServerShell::DropInventoryObject(Body* pBody)
 	}
 
 	return false;
+}
+
+// Retail 0x1002e1e8..0x1002e368: the list is AvailableSub<n>, then NumRandomSubs different entries of RandomSub<n>.
+void CTronGameServerShell::PickLevelSubroutines()
+{
+	m_lstLevelSubs.clear();
+	if (!IsMultiplayerGame() || !g_pServerMissionMgr)
+		return;
+	const TRONMISSION* pMission = static_cast<const TRONMISSION*>(g_pMissionButeMgr->GetMission(g_pServerMissionMgr->GetCurrentMission()));
+	if (!pMission)
+		return;
+	m_lstLevelSubs = pMission->lstAvailableSubs;
+	std::vector<DefaultSubroutine> lstRandom = pMission->lstRandomSubs;
+	const int nCount = (int)lstRandom.size();
+	if (pMission->nNumRandomSubs < 0 || pMission->nNumRandomSubs > nCount)
+	{
+		g_pLTServer->CPrint("The level asks for %d random subroutines of %d. The players get none.", pMission->nNumRandomSubs, nCount);
+		return;
+	}
+	for (int i = 0; i < pMission->nNumRandomSubs; i++)
+	{
+		std::swap(lstRandom[i], lstRandom[GetRandom(i, nCount - 1)]);
+		m_lstLevelSubs.push_back(lstRandom[i]);
+	}
+}
+
+// Retail creates the rules object in OnServerInitialized (0x1005d99d) and starts it at each world start
+// (shell slot 17, 0x1005f100). The port waits for the world, because the Arena objects come with it.
+void CTronGameServerShell::PostStartWorld()
+{
+	CGameServerShell::PostStartWorld();
+	PickLevelSubroutines();
+	const GameType eGameType = GetGameType();
+	const uint32 nNumMaps = g_pServerMissionMgr ? (uint32)g_pServerMissionMgr->GetCampaign().size() : 1;
+	// Retail 0x1005d8e9: the light cycle rules for game type 7.
+	if (eGameType != eGameTypeMultiplayerLightcycles)
+	{
+		m_pLightCycleMPRules.reset();
+	}
+	else
+	{
+		if (!m_pLightCycleMPRules)
+		{
+			m_pLightCycleMPRules.reset(new CLightCycleMPRules());
+			m_pLightCycleMPRules->Init(GetServerGameOptions().m_LightCycleMP, nNumMaps);
+		}
+		m_pLightCycleMPRules->OnLevelStart();
+	}
+	// Retail 0x1005db01: the Derez rules for game types 4 and 8.
+	if (eGameType != eGameTypeDeathmatch && eGameType != eGameTypeTeamDeathmatch)
+	{
+		m_pDerezRules.reset();
+	}
+	else
+	{
+		if (!m_pDerezRules)
+		{
+			m_pDerezRules.reset(new CDerezRules());
+			m_pDerezRules->Init(eGameType, GetServerGameOptions().m_Derez, nNumMaps);
+		}
+		m_pDerezRules->OnLevelStart();
+	}
+	if (eGameType != eGameTypeDiscArena && eGameType != eGameTypeDiscTournament)
+	{
+		m_pDiscArenaRules.reset();
+		return;
+	}
+	if (!m_pDiscArenaRules)
+	{
+		m_pDiscArenaRules.reset(new CDiscArenaRules());
+		m_pDiscArenaRules->Init(eGameType, GetServerGameOptions().m_DiscArena, nNumMaps);
+	}
+	m_pDiscArenaRules->OnLevelStart();
+}
+
+void CTronGameServerShell::OnClientExitWorld(HCLIENT hClient)
+{
+	if (m_pDerezRules)
+		m_pDerezRules->OnClientExit(hClient);
+	if (m_pDiscArenaRules)
+		m_pDiscArenaRules->OnClientExit(hClient);
+	if (m_pLightCycleMPRules)
+		m_pLightCycleMPRules->OnClientExit(hClient);
+	CGameServerShell::OnClientExitWorld(hClient);
+}
+
+void CTronGameServerShell::OnRemoveClient(HCLIENT hClient)
+{
+	if (m_pLightCycleMPRules)
+		m_pLightCycleMPRules->OnClientRemoved(hClient);
+	CGameServerShell::OnRemoveClient(hClient);
 }

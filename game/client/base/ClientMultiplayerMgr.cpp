@@ -109,6 +109,21 @@ bool ClientConnectionMgr::InitSinglePlayer()
 
 
 
+// Retail Tron has no [DeathmatchModels]: the player screen stores an index into
+// [MultiplayerModels] in m_nCPPlayerModel, also for Derez.
+static ModelId TronMultiplayerModel( CUserProfile* pProfile )
+{
+	if( pProfile->m_nCPPlayerModel >= g_pModelButeMgr->GetNumTronMPModels( ))
+		pProfile->m_nCPPlayerModel = 0;
+	const CModelButeMgr::TronMPModel* pModel = g_pModelButeMgr->GetTronMPModel( pProfile->m_nCPPlayerModel );
+	if( !pModel )
+	{
+		g_pLTClient->CPrint( "ClientConnectionMgr: no [MultiplayerModels] model, the player uses the single player model" );
+		return g_pModelButeMgr->GetModelId( DEFAULT_PLAYERNAME );
+	}
+	return pModel->eModel;
+}
+
 // --------------------------------------------------------------------------- //
 //
 //	ROUTINE:	ClientConnectionMgr::InitMultiPlayer
@@ -132,11 +147,12 @@ bool ClientConnectionMgr::InitMultiPlayer()
 
 		modelId = g_pModelButeMgr->GetCPModel(pProfile->m_nCPPlayerModel);
 		break;
+	case eGameTypeDiscArena:
+	case eGameTypeDiscTournament:
 	case eGameTypeDeathmatch:
-		if (pProfile->m_nDMPlayerModel >= g_pModelButeMgr->GetNumDMModels())
-			pProfile->m_nDMPlayerModel = 0;
-
-		modelId = g_pModelButeMgr->GetDMModel(pProfile->m_nDMPlayerModel);
+	case eGameTypeTeamDeathmatch:
+	case eGameTypeMultiplayerLightcycles:
+		modelId = TronMultiplayerModel(pProfile);
 		break;
 //		if (pProfile->m_nDMPlayerModel >= g_pModelButeMgr->GetNumDMModels())
 //			pProfile->m_nDMPlayerModel = 0;
@@ -205,13 +221,13 @@ bool ClientConnectionMgr::UpdateMultiPlayer()
 
 		modelId = g_pModelButeMgr->GetCPModel(pProfile->m_nCPPlayerModel);
 		break;
+	case eGameTypeDiscArena:
+	case eGameTypeDiscTournament:
 	case eGameTypeDeathmatch:
+	case eGameTypeMultiplayerLightcycles:
 //	case eGameTypeTeamDeathmatch:
 //	case eGameTypeDoomsDay:
-		if (pProfile->m_nDMPlayerModel >= g_pModelButeMgr->GetNumDMModels())
-			pProfile->m_nDMPlayerModel = 0;
-
-		modelId = g_pModelButeMgr->GetDMModel(pProfile->m_nDMPlayerModel);
+		modelId = TronMultiplayerModel(pProfile);
 		break;
 	default:
 		break;
@@ -368,7 +384,8 @@ bool ClientConnectionMgr::SetupServerHost( int nPort, bool bLANOnly )
 	m_StartGameRequest.m_Type = STARTGAME_HOST;
 	m_StartGameRequest.m_HostInfo.m_Port = nPort;
 
-	switch (g_pGameClientShell->GetGameType())
+	// m_nGameType below also comes from the profile. The shell game type can still be single player here.
+	switch (pProfile->m_ServerGameOptions.m_eGameType)
 	{
 	case eGameTypeCooperative:
 	    m_StartGameRequest.m_HostInfo.m_dwMaxConnections = pProfile->m_ServerGameOptions.GetCoop().m_nMaxPlayers-1;
@@ -390,13 +407,24 @@ bool ClientConnectionMgr::SetupServerHost( int nPort, bool bLANOnly )
 		LTStrCpy( m_StartGameRequest.m_HostInfo.m_sName, pProfile->m_ServerGameOptions.GetDoomsday().m_sSessionName.c_str( ),
 					sizeof(m_StartGameRequest.m_HostInfo.m_sName));
 		break;
+	case eGameTypeDiscArena:
+	case eGameTypeDiscTournament:
+		m_StartGameRequest.m_HostInfo.m_dwMaxConnections = pProfile->m_ServerGameOptions.m_DiscArena.nMaxPlayers-1;
+		LTStrCpy( m_StartGameRequest.m_HostInfo.m_sName, pProfile->m_ServerGameOptions.GetSessionName( ), sizeof(m_StartGameRequest.m_HostInfo.m_sName));
+		break;
+	case eGameTypeMultiplayerLightcycles:
+		m_StartGameRequest.m_HostInfo.m_dwMaxConnections = pProfile->m_ServerGameOptions.m_LightCycleMP.nMaxPlayers-1;
+		LTStrCpy( m_StartGameRequest.m_HostInfo.m_sName, pProfile->m_ServerGameOptions.GetSessionName( ), sizeof(m_StartGameRequest.m_HostInfo.m_sName));
+		break;
 		default:
+			g_pLTClient->CPrint( "SetupServerHost: game type %d is not a multiplayer type: the server accepts no remote client", (int)pProfile->m_ServerGameOptions.m_eGameType );
 			break;
 	};
 
 
 	m_StartGameRequest.m_HostInfo.m_bHasPassword = pProfile->m_ServerGameOptions.m_bUsePassword;
-	m_StartGameRequest.m_HostInfo.m_nGameType = (uint8)pProfile->m_ServerGameOptions.m_eGameType;
+	// The server query sends this value: the retail one, as the retail join screens read it.
+	m_StartGameRequest.m_HostInfo.m_nGameType = GameTypeToRetail(pProfile->m_ServerGameOptions.m_eGameType);
 	
 	// Set the name of the mod we are using...
 	
@@ -637,7 +665,8 @@ bool ClientConnectionMgr::HandleMsgHandshake( ILTMessage_Read & msg )
 #ifdef SOURCE_RELEASE
 			cResponse.Writeuint32( GAME_HANDSHAKE_PASSWORD );
 #else // SOURCE_RELEASE
-			cResponse.Writeuintptr((uintptr_t)this);
+			// The server reads 32 bits, as the 32-bit retail client sends.
+			cResponse.Writeuint32((uint32)(uintptr_t)this);
 #endif // SOURCE_RELEASE
 			g_pLTClient->SendToServer(cResponse.Read(), MESSAGE_GUARANTEED);
 		}
@@ -705,8 +734,8 @@ bool ClientConnectionMgr::HandleMsgHandshake( ILTMessage_Read & msg )
 			DWORD nResult = GetModuleFileName(hClientShell, aClientShellName, sizeof(aClientShellName));
 			uint32 nClientCRC = CRC32::CalcFileCRC(aClientShellName);
 #else
-			// CRC the shared library
-			uint32 nClientCRC = CRC32::CalcFileCRC("libclient.so");
+			// The server CRCs cshell.dll from the rez files: send the same value.
+			uint32 nClientCRC = CRC32::CalcRezFileCRC("cshell.dll");
 #endif			
 			// Mask that up too
 			nClientCRC ^= nXORMask;
@@ -1131,14 +1160,19 @@ bool ClientConnectionMgr::UpdateNetClientData( )
 	// Setup the name guid.
 	SAFE_STRCPY(m_NetClientData.m_szPlayerGuid,pProfile->m_sPlayerGuid.c_str( ));
 
+	m_NetClientData.m_nPlayerColor = pProfile->m_nPlayerColor;
+
 	// Setup the model.
 	switch (g_pGameClientShell->GetGameType())
 	{
 		case eGameTypeCooperative:
 			m_NetClientData.m_ePlayerModelId = g_pModelButeMgr->GetCPModel( pProfile->m_nCPPlayerModel );
 			break;
+		case eGameTypeDiscArena:
+		case eGameTypeDiscTournament:
 		case eGameTypeDeathmatch:
-			m_NetClientData.m_ePlayerModelId = g_pModelButeMgr->GetDMModel( pProfile->m_nDMPlayerModel );
+		case eGameTypeMultiplayerLightcycles:
+			m_NetClientData.m_ePlayerModelId = TronMultiplayerModel( pProfile );
 			break;
 		default:
 			break;

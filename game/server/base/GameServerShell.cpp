@@ -35,6 +35,10 @@
 #include "ArchiveBin.h"
 #include "CoreDump.h"
 #include "LightCycleSinglePlayerMissionMgr.h"
+#include "ArenaStartPoint.h"
+#include "DerezRules.h"
+#include "DiscArenaRules.h"
+#include "LightCycleMPRules.h"
 #include "DebugLineSystem.h"
 #include "AIVolumeMgr.h"
 #include "AIInformationVolumeMgr.h"
@@ -45,6 +49,7 @@
 #include "ServerTrackedNodeMgr.h"
 #include "GlobalServerMgr.h"
 #include "IServerDir.h"
+#include "ServerQueryHost.h"
 #include "ObjectTemplateMgr.h"
 #include "LiteObjectMgr.h"
 #include "GameBaseLite.h"
@@ -323,11 +328,19 @@ LTRESULT CGameServerShell::OnServerInitialized()
 		}
 		break;
 
-		case eGameTypeDeathmatch:
-		case eGameTypeTeamDeathmatch:
+		case eGameTypeDiscArena:
+		case eGameTypeDiscTournament:
 		case eGameTypeDoomsDay:
 		{
 			g_pWeaponMgr->LoadOverrideButes( WEAPON_DEFAULT_MULTI_FILE );
+			ApplyWeaponRestrictions( );
+		}
+		break;
+
+		case eGameTypeDeathmatch:
+		case eGameTypeTeamDeathmatch:
+		{
+			g_pWeaponMgr->LoadOverrideButes( WEAPON_DEFAULT_DM_FILE );
 			ApplyWeaponRestrictions( );
 		}
 		break;
@@ -973,6 +986,11 @@ inline uint32 MessUp32BitValue(uint32 nValue, uint32 nRot)
 }
 #endif // SOURCE_RELEASE
 
+static void KickFromHandshake(HCLIENT hClient, const char *pszReason)
+{
+	g_pLTServer->CPrint("Handshake: kick client %u: %s", g_pLTServer->GetClientID(hClient), pszReason);
+	g_pLTServer->KickClient(hClient);
+}
 
 void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 {
@@ -981,7 +999,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 	if (!pPlayer)
 	{
 		// Uh...  Who are you again?
-		g_pLTServer->KickClient(hClient);
+		KickFromHandshake(hClient, "no player object");
 		return;
 	}
 	//host doesn't need to provide user password 
@@ -992,7 +1010,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 	g_pLTServer->GetClientName( hClient, szClientName, ARRAY_LEN( szClientName ));
 	if( !szClientName[0] )
 	{
-		g_pLTServer->KickClient( hClient );
+		KickFromHandshake(hClient, "empty client name");
 		return;
 	}
 
@@ -1008,7 +1026,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if (nHandshakeVer != GAME_HANDSHAKE_VER)
 			{
 				// If they got here, they ignored our different version number.  Boot 'em!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "handshake version differs");
 
 				// Jump out of the handshake
 				return;
@@ -1064,7 +1082,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if (nClientName != nClientPassword)
 			{
 				// They're a fake!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "key or name check fails");
 				return;
 			}
 
@@ -1077,7 +1095,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if (nWeaponCRC != nClientCRC)
 			{
 				// They're cheating!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "weapons file CRC differs");
 
 				return;
 			}
@@ -1091,7 +1109,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if (nCShellCRC != nClientCRC)
 			{
 				// They're cheating!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "client shell CRC differs");
 
 				return;
 			}
@@ -1105,7 +1123,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if( nClientModelButesCRC !=  nModelButesMaskedCRC )
 			{
 				// They're cheating!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "modelbutes CRC differs");
 				return;
 			}
 #endif
@@ -1118,7 +1136,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if( nClientSurfaceCRC !=  nSurfaceMaskedCRC )
 			{
 				// They're cheating!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "surface CRC differs");
 				return;
 			}
 #endif
@@ -1131,7 +1149,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 			if( nClientDamageFxCRC !=  nDamageFxMaskedCRC )
 			{
 				// They're cheating!!
-				g_pLTServer->KickClient(hClient);
+				KickFromHandshake(hClient, "damagefx CRC differs");
 				return;
 			}
 #endif
@@ -1173,7 +1191,7 @@ void CGameServerShell::ProcessHandshake(HCLIENT hClient, ILTMessage_Read *pMsg)
 		default :
 		{
 			// Hmm..  They sent over an invalid handshake message.  They're naughty.
-			g_pLTServer->KickClient(hClient);
+			KickFromHandshake(hClient, "unknown handshake message");
 			return;
 		}
 	}
@@ -1580,7 +1598,7 @@ void CGameServerShell::HandlePlayerTaunt (HCLIENT hSender, ILTMessage_Read *pMsg
 		// So it shows up in GameSrv..
 		if(szString[0] && !(g_pLTServer->GetClientInfoFlags(hSender) & CIF_LOCAL))
 		{
-			g_pLTServer->CPrint(szString);
+			g_pLTServer->CPrint("%s", szString);
 		}
 
 		uint32 clientID = g_pLTServer->GetClientID(hSender);
@@ -1810,7 +1828,7 @@ void CGameServerShell::HandlePlayerMessage (HCLIENT hSender, ILTMessage_Read *pM
 		cptr += 2;
 		strcpy(cptr, szString);
 
-		g_pLTServer->CPrint( szMsg.get() );
+		g_pLTServer->CPrint( "%s", szMsg.get() );
 	}
 	uint32 clientID = g_pLTServer->GetClientID(hSender);
 
@@ -1853,9 +1871,9 @@ void CGameServerShell::HandlePlayerGhostMessage (HCLIENT hSender, ILTMessage_Rea
     if(szString[0] && !(g_pLTServer->GetClientInfoFlags(hSender) & CIF_LOCAL))
 	{
 		char szMsg[256] = {0};
-		sprintf( szMsg, "%s: %s", pPlayer->GetNetUniqueName(), szString );
+		LTSNPrintF( szMsg, sizeof( szMsg ), "%s: %s", pPlayer->GetNetUniqueName(), szString );
         
-		g_pLTServer->CPrint( szMsg );
+		g_pLTServer->CPrint( "%s", szMsg );
 	}
 	uint32 clientID = g_pLTServer->GetClientID(hSender);
 
@@ -2857,6 +2875,21 @@ void CGameServerShell::CheatDefault (CPlayerObj* pPlayer, uint32 nData)
 
 GameStartPoint* CGameServerShell::FindStartPoint(CPlayerObj* pPlayer)
 {
+	if (CDiscArenaRules::Instance())
+	{
+		if (GameStartPoint* pArenaPoint = CDiscArenaRules::Instance()->TakeStartPoint(pPlayer))
+			return pArenaPoint;
+	}
+	if (CDerezRules::Instance())
+	{
+		if (GameStartPoint* pDerezPoint = CDerezRules::Instance()->TakeStartPoint(pPlayer))
+			return pDerezPoint;
+	}
+	// Retail 0x100d73e9 takes only the points of the game type, and a new player gets no point (0x100d5c83).
+	// The command of a single player point starts the circuit, with its AI riders in the race.
+	if (CLightCycleMPRules::Instance() && pPlayer)
+		return CLightCycleMPRules::Instance()->TakeStartPoint(pPlayer);
+
 	// We need at least one start point...
 
 	if( GameStartPoint::GetStartPointList().size() == 0 )
@@ -2890,6 +2923,7 @@ GameStartPoint* CGameServerShell::FindStartPoint(CPlayerObj* pPlayer)
 	{
 		FilterStartPointsByGameType( lstValidStartPts, m_ServerGameOptions.m_LightCycle.nMode );
 	}
+	FilterStartPointsByArena( lstValidStartPts, GetGameType( ));
 
 	// Sort the list based on last time used...
 
@@ -2938,29 +2972,26 @@ GameStartPoint* CGameServerShell::FindStartPoint(CPlayerObj* pPlayer)
 			break;
 
 			case eGameTypeDeathmatch:
-            {
-
-				nIndex = GetRandom(0,1);
-				bool bSafe = false;
-				while (nIndex < nCount && !bSafe)
+			{
+				// Retail OBJECT.LTO 0x100d7300: shuffle the valid points (random_shuffle), then take the
+				// first point that is not occupied. If all are occupied, take the first point of the shuffle.
+				for (int i = 1; i < nCount; ++i)
+					std::swap(lstValidStartPts[i], lstValidStartPts[GetRandom(0, i)]);
+				nIndex = 0;
+				while (nIndex < nCount)
 				{
-
-					pStartPt = lstValidStartPts[ nIndex ];
 					LTVector testPos;
-					g_pLTServer->GetObjectPos(pStartPt->m_hObject, &testPos);
-					bSafe = !IsPositionOccupied(testPos,pPlayer);
-					if (!bSafe)
-					{
-						g_pLTServer->CPrint("CGameServerShell::FindStartPoint(): option %d occupied",nIndex);
-						nIndex++;
-					}
-
+					g_pLTServer->GetObjectPos(lstValidStartPts[nIndex]->m_hObject, &testPos);
+					if (!IsPositionOccupied(testPos, pPlayer))
+						break;
+					++nIndex;
 				}
-				
-				if (!bSafe)
+				if (nIndex == nCount)
+				{
+					g_pLTServer->CPrint("FindStartPoint: all %d Derez start points are occupied, so the first point of the shuffle is used.", nCount);
 					nIndex = 0;
-
-            }
+				}
+			}
 			break;
 
 			case eGameTypeTeamDeathmatch:
@@ -3607,7 +3638,7 @@ void CGameServerShell::Update(LTFLOAT timeElapsed)
 	{
 		char fullMsg[512];
 
-		sprintf(fullMsg, "HOST: %s", pSay);
+		LTSNPrintF(fullMsg, sizeof(fullMsg), "HOST: %s", pSay);
 
 		CAutoMessage cMsg;
 		cMsg.Writeuint8(MID_PLAYER_MESSAGE);
@@ -3941,6 +3972,17 @@ bool CGameServerShell::InitGameType()
 			break;
 		case eGameTypeDoomsDay:
 			m_pServerMissionMgr = debug_new( CDoomsDayMissionMgr );
+			break;
+		case eGameTypeDiscArena:
+		case eGameTypeDiscTournament:
+			// Retail CDiscArenaMissionMgr (vtable 0x10288a70) has the same functions as CDeathMatchMissionMgr
+			// (0x10288a3c). The Disc Arena rules are in CDiscArenaRules.
+			m_pServerMissionMgr = debug_new( CDeathMatchMissionMgr );
+			break;
+		case eGameTypeMultiplayerLightcycles:
+			// Retail CLightCycleMultiplayerMissionMgr (vtable 0x10288aa4) differs from CDeathMatchMissionMgr only in
+			// StartGame (0x101bc1e0) and slot 10 (0x101bc440). The light cycle rules are in CLightCycleMPRules.
+			m_pServerMissionMgr = debug_new( CDeathMatchMissionMgr );
 			break;
 		default:
 			ASSERT( !"CGameServerShell::InitGameType: Invalid game type." );
@@ -4703,6 +4745,9 @@ void CGameServerShell::ShowMultiplayerSummary()
 
 LTRESULT CGameServerShell::ProcessPacket(ILTMessage_Read *pMsg, uint8 senderAddr[4], uint16 senderPort)
 {
+	if (ServerQueryHost::OnPacket(pMsg, senderAddr, senderPort))
+		return LT_OK;
+
 	if (pMsg->Size() >= 16)
 	{
 		// Skip the engine-side portion of the message header

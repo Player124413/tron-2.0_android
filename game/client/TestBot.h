@@ -72,6 +72,7 @@ class CTestBot
 			LTVector	vLastLegFrom;	// the start of that last walk
 			uint32		nRequest;
 			float		fCheckTime;
+			float		fStepTime;	// the time of the last walk step, to see a long frame
 			float		fCheckDist;
 			float		fBestDist;	// the nearest distance to the current point: a step back and forth is no progress
 			float		fCheckY;
@@ -144,6 +145,7 @@ class CTestBot
 			int			nChooseAgain;	// download: the presses of the slot after the first one
 			int			nNoPathPoses = 0;	// use: the activation poses that failed with no walk path
 			bool		bProcStarted = false;	// subs auto: the last pass started a procedural
+			bool		bCrashOk = false;	// ride crashok: a crash ends the ride without a failure
 			std::string	sSkipped;	// use: the items of a window that the bot did not take, for the result
 			std::vector<int>	aSlotPSets;	// download: the permission set of each bin slot on the server (0: another item)
 			uint32		nObjRequest = 0;	// fire at: the server request of the target state
@@ -163,6 +165,7 @@ class CTestBot
 			bool		bGuardDeferred;	// use: the log tells that a guard fight waits for the end of the press
 			std::string	sValue;
 			size_t		nMsgSeen;
+			uint32		nSpentRequest;	// enter: the obj request that tells if the trigger is spent
 			std::vector<float>	aClauseTimes;	// wait-for enemy: the last time that each clause was true
 			std::string	sSeen;		// ride fight: the race end candidates that the log shows already
 			std::vector<LTVector>	aVia;	// ride fight via: the waypoints still ahead
@@ -276,6 +279,7 @@ class CTestBot
 			std::vector<Finder>	aFinders;
 			int			nFinderShots;	// the throws at a Finder
 			float		fLastThreat;	// the last time an enemy or a Finder could shoot the player, or an enemy was in the line of fire
+			float		fLastShooter;	// the last time an enemy or a Finder could shoot the player
 			float		fLastTarget;	// the last time the fight had a target
 			std::string	sRezzerTo;	// the rezzer that the fight walks to, to disable it
 			float		fRezzerStart;
@@ -352,7 +356,7 @@ class CTestBot
 			float		fPowerWaitFrom;	// fight block: the start of the wait in the block for the throw of the target
 			float		fLastPowerAim;
 			std::string	sPowerAimAt;	// fight block: the thrower that the last block aimed at
-			int			nPowerAims, nPowerWaits, nPowerShieldKeeps;
+			int			nPowerAims, nPowerWaits, nPowerShieldKeeps, nFriendBlockStops;
 			int			nRetreatFails;
 			float		fLastHealth;
 			float		fBigHit;	// the largest loss of health in one hit, as a fraction of the maximum
@@ -391,6 +395,7 @@ class CTestBot
 			float		fStrafeFor;	// the time of the strafe in one direction
 			bool		bReserveLogged;
 			int			nSwitchTo;	// the weapon of the last change, or -1
+			std::string	sShieldDisc;	// the shield IC that the disc fights (ShieldTakesDisc)
 			bool		bShieldWeapon;	// the shield rule chose the weapon in the hand (ShieldFightWeapon)
 			int			nShieldShots;
 			bool		bHogWeapon = false;	// the hog rule chose the vector weapon (TestBotHog.cpp)
@@ -803,7 +808,7 @@ class CTestBot
 		std::string	DescribeWeapons() const;
 		// The best weapon of the player for a target at this distance: -1 if no weapon fits.
 		int		ChooseWeapon(float fDist, bool bThreat) const;
-		// A shield IC (IC_Shield) blocks each disc: a hitscan weapon hits it.
+		// A shield IC (IC_Shield) blocks each disc that it senses in time: a hitscan weapon hits it, and a near disc too.
 		bool	IsShieldIC(const ThreatInfo& t) const;
 		// The power block mode (fight block, TestBotBlock.cpp).
 		float	PowerBlockDamage() const;
@@ -812,6 +817,7 @@ class CTestBot
 		bool	PowerBlockHoldsThrow(const std::string& sId, const ThreatInfo* pTarget, float fNow);
 		bool	PowerBlockKeepsDisc(const std::string& sId, const ThreatInfo* pTarget);
 		void	PowerBlockAim(const std::string& sId);
+		bool	BlockHitsFriend(const std::string& sId);
 		std::string	PowerBlockCounts() const;
 		int		ChooseHitscanWeapon(float fDist, float fArmor = 0.0f) const;
 		float	ShieldArmorNear(float fRadius) const;
@@ -826,6 +832,9 @@ class CTestBot
 		bool	ShieldShotBeforeRetreat(const std::string& sId, const ThreatInfo* pTarget, int nInHand);
 		const ThreatInfo*	ThreatOf(HOBJECT hObj) const;
 		bool					BlocksDisc(const ThreatInfo& t) const;
+		bool					KeepsEnergyWeapon(bool bDiscInHand, const ThreatInfo* pTarget) const;
+		bool					DiscTooNearToBlock(const ThreatInfo& t) const;
+		bool					ShieldTakesDisc(const std::string& sId, const ThreatInfo& t);
 		int						DiscImpacts() const;
 		std::string				ClipText(const std::string& sName) const;
 		std::string				UseGainText(const Command& cmd) const;
@@ -1036,6 +1045,8 @@ class CTestBot
 		// sweep <x> <y> <z> <radius> (TestBotSweep.cpp): kill each hostile AI of an area, room by room, and refill the
 		// health and the energy between the fights. tally: the kills and removals of the server count.
 		Status	UpdateSweep(Command& cmd, std::string& sResult);
+		// The menu, chat and server list verbs, in TestBotMenu.cpp.
+		Status	UpdateMenuCommand(Command& cmd, std::string& sResult);
 		void	StartSweepLine(const std::string& sId, const std::string& sLine, float fTimeout);
 		Status	UpdateTallyCommand(Command& cmd, std::string& sResult);
 		Status	UpdateZoneCommand(Command& cmd, std::string& sResult);
@@ -1118,6 +1129,7 @@ class CTestBot
 			float		fLastFloor = 0.0f;	// the height of the block of the last landing
 			float		fEndTime = -1.0f;
 			float		fStillSince = -1.0f;	// the player stops before the next jump
+			bool		bBack = false;		// after a miss, the player walks back to the point of its block
 		};
 		Hop			m_Hop;
 		// noweapon <name>... | clear (TestBotSweep.cpp): the fights do not change to these weapons.
@@ -1388,5 +1400,9 @@ class CTestBot
 		int			m_nDeaths;
 		bool		m_bWasDead;
 };
+
+
+// The chat HUD calls this for each line it shows, so the bot can wait for a chat line.
+void TestBotNoteChat(const char* szText, int nType);
 
 #endif

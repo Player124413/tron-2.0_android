@@ -95,6 +95,19 @@ class CTronPlayerObj : public CPlayerObj
 
 		// damage handling (after damage has been dealt)
 		virtual void	HandleDamage(const DamageStruct& damage);
+		virtual void	HandleDead(LTBOOL bRemoveObj);
+
+		// Disc Arena (retail CTronPlayerObj slot 130 and 0x1007f1b0).
+		void	RecallArenaDiscs() { DestroyProjectiles(); }
+		void	RemoveArenaWeapons();
+
+		// The default subroutines and the system memory of a multiplayer level.
+		void	AcquireLevelSubroutines();
+		void	SendLevelDefaults();
+
+		// Deathmatch power-ups (retail 0x10069860, player +0x383c).
+		bool	TakeDeathmatchPowerup(int nType);
+		void	ClearDeathmatchPowerups();
 
 		virtual float	GetFootstepStimulusScale() const;
 		const CUtilitySubroutineState&	GetUtilitySubroutines() const { return m_UtilitySubroutines; }
@@ -152,6 +165,7 @@ class CTronPlayerObj : public CPlayerObj
 		// Light cycle functions
 	public:
 		void SetLightCyclePhysics(bool bOn) { SetPhysicsModel(bOn ? PPM_LIGHTCYCLE : PPM_NORMAL); }
+		CLightCyclePlayer& GetLightCyclePlayer() { return m_LightCyclePlayer; }
 	protected:
 		void SetVehiclePhysicsModel(PlayerPhysicsModel eModel);
 		void SetNormalPhysicsModel();
@@ -164,6 +178,7 @@ class CTronPlayerObj : public CPlayerObj
 		// Member vars
 		uint8	m_byOldPSets;
 		uint8	m_nArmorPercentage;
+		uint32	m_nDeathmatchPowerups;
 		uint8	m_iPerformanceRatings[NUM_RATINGS];
 		uint8	m_iPerformanceRatingMax[NUM_RATINGS];
 		uint16	m_nBuildPoints;

@@ -2,11 +2,15 @@
 #include "LightCycleClientMgr.h"
 #include "LightCycleGame.h"
 #include "LightCycleArena.h"
+#include "LightCycleSpectator.h"
 #include "CommandIDs.h"
 #include "LightCycleShared.h"
 #include "GameClientShell.h"
+#include <float.h>
 #include "InterfaceMgr.h"
 #include "PlayerMgr.h"
+#include "SFXMgr.h"
+#include "CharacterFX.h"
 #include "CMoveMgr.h"
 #include "VehicleMgr.h"
 #include "ClientFXMgr.h"
@@ -38,6 +42,13 @@ namespace
 	const float kLocalHoldMax = 10.0f;
 	// The server sends the add message 0.2 s after the start of the ride.
 	const float kLocalAddMax = 2.0f;
+
+	// In the multiplayer light cycle game, a racer waits on the cycle for the race start. The server adds the cycle then.
+	float GetLocalAddLimit()
+	{
+		if (g_pGameClientShell->GetGameType() == eGameTypeMultiplayerLightcycles) return FLT_MAX;
+		return g_pLTClient->GetTime() + kLocalAddMax;
+	}
 
 	const float kTopEdgeHeight = 4.0f;
 
@@ -102,6 +113,10 @@ namespace
 	const float kSweepStartTheta	= 360.0f;
 	const float kSweepEndTheta		= 90.0f;
 	const float kSweepTime			= 4.0f;
+	// Retail CSHELL 0x10120e28: the LCCPan* console variables.
+	const float kPanPhi				= 20.0f;
+	const float kPanRadius			= 2000.0f;
+	const float kPanTime			= 1.5f;
 
 	bool CameraClipFilter(HOBJECT hObj, void* pUserData)
 	{
@@ -109,6 +124,13 @@ namespace
 		if (hObj == g_pPlayerMgr->GetMoveMgr()->GetObject()) return false;
 		if (hObj == g_pPlayerMgr->GetCamera()) return false;
 		return hObj != (HOBJECT)pUserData;
+	}
+
+	void ShowRemotePlayer(HOBJECT hObj)
+	{
+		const CCharacterFX* pPlayer = g_pGameClientShell->GetSFXMgr()->GetCharacterFX(hObj);
+		if (pPlayer && pPlayer->m_cs.bIsPlayer && hObj != g_pLTClient->GetClientObject())
+			g_pCommonLT->SetObjectFlags(hObj, OFT_Flags, FLAG_VISIBLE, FLAG_VISIBLE);
 	}
 
 	void SetVert(LT_VERTG& v, const LTVector& vPos, uint8 r, uint8 g, uint8 b, uint8 a)
@@ -161,6 +183,8 @@ CLightCycleClientMgr::CLightCycleClientMgr()
 	m_fCamPitchOffset = 0.0f;
 	m_fCamLogTime = 0.0f;
 	m_CamSweep.fStart = -1.0f;
+	m_CamSweep.bHold = false;
+	m_hWatched = LTNULL;
 }
 
 CLightCycleClientMgr::~CLightCycleClientMgr()
@@ -202,14 +226,17 @@ void CLightCycleClientMgr::RemoveCyclist(uint16 nId)
 				RemoveLocalModel();
 				m_fRetryTime = -1.0f;
 				// A race reset ends and starts the ride in one server update: the cycle physics stays on.
-				if (m_bLocalOn) m_fLocalAddLimit = g_pLTClient->GetTime() + kLocalAddMax;
+				if (m_bLocalOn) m_fLocalAddLimit = GetLocalAddLimit();
 			}
 			if (m_bDebug)
 			{
 				g_pLTClient->CPrint("LTCYCLE client remove id=%d local=%d", (int)nId, (int)m_Cyclists[i]->bLocal);
 			}
+			CLightCycleSpectator::Instance().OnCycleGone(m_Cyclists[i]->hObject);
 			StopActiveFX(*m_Cyclists[i]);
 			StopIntroFX(*m_Cyclists[i]);
+			if (m_Cyclists[i]->hModel || m_Cyclists[i]->bCrashed) ShowRemotePlayer(m_Cyclists[i]->hObject);
+			RemoveRemoteModel(*m_Cyclists[i]);
 			debug_delete(m_Cyclists[i]);
 			m_Cyclists.erase(m_Cyclists.begin() + i);
 			return;
@@ -227,6 +254,7 @@ void CLightCycleClientMgr::ClearCyclists()
 	{
 		StopActiveFX(*m_Cyclists[i]);
 		StopIntroFX(*m_Cyclists[i]);
+		RemoveRemoteModel(*m_Cyclists[i]);
 		debug_delete(m_Cyclists[i]);
 	}
 	m_Cyclists.clear();
@@ -267,6 +295,7 @@ void CLightCycleClientMgr::OnEnterWorld()
 	m_bLocalCrashed = false;
 	m_hCanvas = LTNULL;
 	m_hLocalModel = LTNULL;
+	m_hWatched = LTNULL;
 	m_fRetryTime = -1.0f;
 	m_fCamMaxZoom = kCamMaxZoom;
 	CLightCycleGame::Instance().OnEnterWorld();
@@ -285,6 +314,7 @@ void CLightCycleClientMgr::OnExitWorld()
 		m_hCanvas = LTNULL;
 	}
 	RemoveLocalModel();
+	m_hWatched = LTNULL;
 	m_fRetryTime = -1.0f;
 }
 
@@ -472,8 +502,10 @@ void CLightCycleClientMgr::HandleAdd(ILTMessage_Read* pMsg)
 		pCyclist->bRezIn = false;
 		pCyclist->bShield = false;
 		pCyclist->nTrailPiece = 0;
+		pCyclist->hModel = LTNULL;
 		m_Cyclists.push_back(pCyclist);
 	}
+	RemoveRemoteModel(*pCyclist);
 	pCyclist->hObject = hObj;
 	pCyclist->nColorId = nColorId;
 	pCyclist->bCrashed = bCrashed;
@@ -546,6 +578,7 @@ void CLightCycleClientMgr::HandleDerez(ILTMessage_Read* pMsg)
 		else if (pCyclist->nNameId) ShowKindText(kLCText_DerezzGenericCyclist, pCyclist->nNameId);
 	}
 	pCyclist->bCrashed = true;
+	CLightCycleSpectator::Instance().OnCycleGone(hObj);
 	pCyclist->Trail.SetHead(vPoint);
 	StopActiveFX(*pCyclist);
 
@@ -912,7 +945,7 @@ void CLightCycleClientMgr::OnLocalCycleOn(bool bOn)
 	{
 		m_bLocalCrashed = false;
 		// Retail CSHELL 0x1011c3c0: the hold starts with the cycle physics, before the add message of the server.
-		if (!FindCyclist(g_pLTClient->GetClientObject())) m_fLocalAddLimit = g_pLTClient->GetTime() + kLocalAddMax;
+		if (!FindCyclist(g_pLTClient->GetClientObject())) m_fLocalAddLimit = GetLocalAddLimit();
 		g_pPlayerMgr->SetExternalCamera(LTTRUE);
 		m_fCamYaw = g_pPlayerMgr->GetPlayerYaw();
 		m_fCamGlideStart = g_pLTClient->GetTime();
@@ -1080,7 +1113,7 @@ bool CLightCycleClientMgr::OnLocalMove(const LTVector& vFrom, const LTVector& vT
 	{
 		if (m_bDebug) g_pLTClient->CPrint("LTCYCLE local hit: %s %d", szHitWhat, nHitRider);
 		LightCycleTrace("\"k\":\"crash\",\"what\":\"%s\",\"rider\":%d,\"hx\":%.1f,\"hz\":%.1f,\"fx\":%.1f,\"fz\":%.1f,\"tx\":%.1f,\"tz\":%.1f", szHitWhat, nHitRider, vHit.x, vHit.z, vFrom.x, vFrom.z, vWanted.x, vWanted.z);
-		LocalCrash(vHit);
+		LocalCrash(vHit, nHitRider);
 		return true;
 	}
 
@@ -1264,10 +1297,15 @@ void CLightCycleClientMgr::ActivatePowerup()
 	}
 }
 
-void CLightCycleClientMgr::LocalCrash(const LTVector& vPoint)
+void CLightCycleClientMgr::LocalCrash(const LTVector& vPoint, int nHitRider)
 {
 	m_bLocalCrashed = true;
-	SendPoint(LCI_CRASH, vPoint);
+	CAutoMessage cMsg;
+	cMsg.Writeuint8(MID_LIGHT_CYCLE_INFO);
+	cMsg.Writeuint8(LCI_CRASH);
+	cMsg.Writeuint16(nHitRider >= 0 ? (uint16)nHitRider : (uint16)0xffff);
+	cMsg.WriteLTVector(vPoint);
+	g_pLTClient->SendToServer(cMsg.Read(), MESSAGE_GUARANTEED);
 
 	if (m_bDebug)
 	{
@@ -1278,14 +1316,23 @@ void CLightCycleClientMgr::LocalCrash(const LTVector& vPoint)
 void CLightCycleClientMgr::CreateLocalModel(const LIGHTCYCLE_COLOR* pColor)
 {
 	RemoveLocalModel();
-	if (!pColor) return;
+	m_hLocalModel = CreateCycleModel(pColor, GetLocalFloorPoint());
+	if (!m_hLocalModel) return;
+	UpdateLocalModel();
+	SetRiderDims();
+	CreateRiderFX();
+}
+
+HOBJECT CLightCycleClientMgr::CreateCycleModel(const LIGHTCYCLE_COLOR* pColor, const LTVector& vPos) const
+{
+	if (!pColor) return LTNULL;
 
 	ObjectCreateStruct createStruct;
 	INIT_OBJECTCREATESTRUCT(createStruct);
 	createStruct.m_ObjectType = OT_MODEL;
 	createStruct.m_Flags = FLAG_VISIBLE;
 	createStruct.m_Flags2 = FLAG2_DYNAMICDIRLIGHT;
-	createStruct.m_Pos = GetLocalFloorPoint();
+	createStruct.m_Pos = vPos;
 	SAFE_STRCPY(createStruct.m_Filename, pColor->szModelFile);
 	for (uint8 i = 0; i < pColor->nNumSkins && i < MAX_MODEL_TEXTURES; i++)
 	{
@@ -1296,15 +1343,55 @@ void CLightCycleClientMgr::CreateLocalModel(const LIGHTCYCLE_COLOR* pColor)
 		SAFE_STRCPY(createStruct.m_RenderStyleNames[i], pColor->szRenderStyles[i]);
 	}
 
-	m_hLocalModel = g_pLTClient->CreateObject(&createStruct);
-	if (!m_hLocalModel)
+	HOBJECT hModel = g_pLTClient->CreateObject(&createStruct);
+	if (!hModel) g_pLTClient->CPrint("LightCycleClientMgr: cannot create the cycle model %s", pColor->szModelFile);
+	return hModel;
+}
+
+float CLightCycleClientMgr::GetCycleYaw(HOBJECT hCycle)
+{
+	LTRotation rRot;
+	g_pLTClient->GetObjectRotation(hCycle, &rRot);
+	const LTVector vForward = rRot.Forward();
+	return MATH_HALFPI * floorf(atan2f(vForward.x, vForward.z) / MATH_HALFPI + 0.5f);
+}
+
+// Retail CSHELL 0x101214a0: the cycle of each other player is on the object of that player. The rider is inside it.
+void CLightCycleClientMgr::UpdateRemoteModel(Cyclist& cyclist)
+{
+	if (cyclist.bLocal || !cyclist.hObject) return;
+	const CCharacterFX* pRider = g_pGameClientShell->GetSFXMgr()->GetCharacterFX(cyclist.hObject);
+	if (!pRider || !pRider->m_cs.bIsPlayer) return;
+
+	g_pCommonLT->SetObjectFlags(cyclist.hObject, OFT_Flags, 0, FLAG_VISIBLE);
+	if (cyclist.bCrashed)
 	{
-		g_pLTClient->CPrint("LightCycleClientMgr: cannot create the cycle model %s", pColor->szModelFile);
+		RemoveRemoteModel(cyclist);
 		return;
 	}
-	UpdateLocalModel();
-	SetRiderDims();
-	CreateRiderFX();
+	LTVector vPos;
+	g_pLTClient->GetObjectPos(cyclist.hObject, &vPos);
+	if (!cyclist.hModel)
+	{
+		const LIGHTCYCLE_COLOR* pColor = CLightCycleButeMgr::Instance()->GetColor(cyclist.nColorId);
+		cyclist.hModel = CreateCycleModel(pColor, vPos);
+		if (!cyclist.hModel) return;
+		if (pColor->szRiderFX[0])
+		{
+			CLIENTFX_CREATESTRUCT fxInit(pColor->szRiderFX, FXFLAG_LOOP, cyclist.hModel);
+			g_pClientFXMgr->CreateClientFX(&cyclist.RiderFX, fxInit, LTTRUE);
+		}
+	}
+	g_pCommonLT->SetObjectFlags(cyclist.hModel, OFT_Flags, cyclist.bRezIn ? 0 : FLAG_VISIBLE, FLAG_VISIBLE);
+	const LTRotation rRot(0.0f, GetCycleYaw(cyclist.hObject), 0.0f);
+	g_pLTClient->SetObjectPosAndRotation(cyclist.hModel, &vPos, &rRot);
+}
+
+void CLightCycleClientMgr::RemoveRemoteModel(Cyclist& cyclist)
+{
+	if (cyclist.RiderFX.IsValid()) g_pClientFXMgr->ShutdownClientFX(&cyclist.RiderFX);
+	if (cyclist.hModel) g_pLTClient->RemoveObject(cyclist.hModel);
+	cyclist.hModel = LTNULL;
 }
 
 // The super cycle is open: RiderFX shows the rider on it.
@@ -1410,6 +1497,9 @@ void CLightCycleClientMgr::Update()
 		}
 	}
 
+	for (Cyclist* pCyclist : m_Cyclists)
+		UpdateRemoteModel(*pCyclist);
+
 	m_LooseWalls.Update(fNow, g_pGameClientShell->GetFrameTime());
 
 	// After the trail heads of the riders moved to their positions of this frame.
@@ -1453,20 +1543,78 @@ void CLightCycleClientMgr::LogLocalTrailCrossing(const Cyclist& rider, const LTV
 	}
 }
 
+HOBJECT CLightCycleClientMgr::GetNextRider(HOBJECT hAfter) const
+{
+	const HOBJECT hLocal = g_pLTClient->GetClientObject();
+	size_t i = 0;
+	for (size_t j = 0; j < m_Cyclists.size(); j++)
+	{
+		if (hAfter && m_Cyclists[j]->hObject == hAfter)
+			i = j + 1;
+	}
+	for (; i < m_Cyclists.size(); i++)
+	{
+		if (!m_Cyclists[i]->bCrashed)
+			return m_Cyclists[i]->hObject == hLocal ? LTNULL : m_Cyclists[i]->hObject;
+	}
+	return LTNULL;
+}
+
+bool CLightCycleClientMgr::IsLocalRacing() const
+{
+	const HOBJECT hLocal = g_pLTClient->GetClientObject();
+	for (const Cyclist* pCyclist : m_Cyclists)
+	{
+		if (hLocal && pCyclist->hObject == hLocal)
+			return !pCyclist->bCrashed;
+	}
+	return false;
+}
+
+void CLightCycleClientMgr::WatchCycle(HOBJECT hCycle)
+{
+	if (!hCycle && !m_hWatched) return;
+	// The camera turns from the last view to the new cycle, as during a ride.
+	if (!m_hWatched) m_fCamYaw = g_pPlayerMgr->GetYaw();
+	m_hWatched = hCycle;
+	m_CamSweep.fStart = -1.0f;
+	m_fCamGlideStart = -1.0f;
+	g_pPlayerMgr->SetExternalCamera(hCycle || m_bLocalOn ? LTTRUE : LTFALSE);
+}
+
+// Retail CSHELL 0x10120e10 and 0x10152330: from the ride view up over the place of the derez.
+void CLightCycleClientMgr::StartWatchPan()
+{
+	if (!m_hWatched) return;
+	m_CamSweep.fStartRadius = GetConsoleFloat("LCCamZoom", kCamZoomDefault);
+	m_CamSweep.fEndRadius = GetConsoleFloat("LCCPanRadius", kPanRadius);
+	m_CamSweep.fStartPhi = DEG2RAD(GetConsoleFloat("LCCamPitch", kCamPitchDefault));
+	m_CamSweep.fEndPhi = DEG2RAD(GetConsoleFloat("LCCPanPhi", kPanPhi));
+	m_CamSweep.fStartTheta = DEG2RAD(GetConsoleFloat("LCCamYaw", kCamYawDefault));
+	m_CamSweep.fEndTheta = m_CamSweep.fStartTheta;
+	m_CamSweep.fTime = GetConsoleFloat("LCCPanTime", kPanTime);
+	m_CamSweep.fBase = 3.0f * MATH_PI - m_fCamYaw;
+	m_CamSweep.fStart = g_pLTClient->GetTime();
+	m_CamSweep.bHold = true;
+	m_fCamGlideStart = -1.0f;
+}
+
 void CLightCycleClientMgr::UpdateCamera(HOBJECT hCamera)
 {
+	CLightCycleSpectator& spectator = CLightCycleSpectator::Instance();
+	spectator.FollowCycle();
 	// A level camera (cinematic) keeps the view.
-	if (!m_bLocalOn || !hCamera || g_pPlayerMgr->IsUsingExternalCamera()) return;
+	if ((!m_bLocalOn && !m_hWatched) || !hCamera || g_pPlayerMgr->IsUsingExternalCamera()) return;
 
 	HOBJECT hMoveObj = g_pPlayerMgr->GetMoveMgr()->GetObject();
 	if (!hMoveObj) return;
 
 	float fFrameTime = g_pGameClientShell->GetFrameTime();
 	float fNow = g_pLTClient->GetTime();
-	float fHeading = g_pPlayerMgr->GetPlayerYaw();
+	float fHeading = spectator.IsWatchingCycle() ? spectator.GetCycleYaw() : g_pPlayerMgr->GetPlayerYaw();
 	bool bManual = GetConsoleFloat("LCManualCam", 0.0f) != 0.0f;
 	float fLag = GetConsoleFloat("LCCamLag", 0.0f);
-	bool bThirdPerson = GetConsoleFloat("LCThirdPersonCam", 1.0f) != 0.0f;
+	bool bThirdPerson = m_hWatched || GetConsoleFloat("LCThirdPersonCam", 1.0f) != 0.0f;
 
 	if (bThirdPerson != m_bCamThirdPerson)
 	{
@@ -1620,7 +1768,7 @@ LTVector CLightCycleClientMgr::ClipCameraPoint(const LTVector& vTarget, const LT
 	iQuery.m_From = vTarget;
 	iQuery.m_To = vWanted;
 	iQuery.m_FilterFn = CameraClipFilter;
-	iQuery.m_pUserData = m_hLocalModel;
+	iQuery.m_pUserData = m_hWatched ? m_hWatched : m_hLocalModel;
 	bClipped = g_pLTClient->IntersectSegment(&iQuery, &iInfo) != LTFALSE;
 	return bClipped ? iInfo.m_Point + iInfo.m_Plane.m_Normal : vWanted;
 }
@@ -1637,6 +1785,7 @@ void CLightCycleClientMgr::StartCameraSweep()
 	m_CamSweep.fTime = GetConsoleFloat("LCCTime", kSweepTime);
 	m_CamSweep.fBase = 3.0f * MATH_PI - m_fCamYaw;
 	m_CamSweep.fStart = g_pLTClient->GetTime();
+	m_CamSweep.bHold = false;
 	m_fCamGlideStart = -1.0f;
 	if (m_bDebug) g_pLTClient->CPrint("LTCYCLE camera sweep start, %.1f s", m_CamSweep.fTime);
 }
@@ -1646,7 +1795,11 @@ void CLightCycleClientMgr::StartCameraSweep()
 bool CLightCycleClientMgr::UpdateCameraSweep(HOBJECT hCamera, const LTVector& vTarget, float fNow)
 {
 	float fPart = m_CamSweep.fTime > 0.0f ? (fNow - m_CamSweep.fStart) / m_CamSweep.fTime : 1.0f;
-	if (fPart >= 1.0f)
+	if (fPart >= 1.0f && m_CamSweep.bHold)
+	{
+		fPart = 1.0f;
+	}
+	else if (fPart >= 1.0f)
 	{
 		m_CamSweep.fStart = -1.0f;
 		m_fCamGlideStart = fNow;
@@ -1677,6 +1830,8 @@ bool CLightCycleClientMgr::UpdateCameraSweep(HOBJECT hCamera, const LTVector& vT
 
 void CLightCycleClientMgr::ShowRetryQuestion()
 {
+	// In game type 7, the rules start the next race. The player gets no retry question.
+	if (g_pGameClientShell->GetGameType() == eGameTypeMultiplayerLightcycles) return;
 	if (CLightCycleGame::Instance().OnLocalCrash()) return;
 
 	char szText[256];

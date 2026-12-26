@@ -11,6 +11,10 @@
 #include "butemgr.h"
 #include "NetDefs.h"
 #include "ProfileMgr.h"
+#include "TronMissionButeMgr.h"
+#include "ClientMultiplayerMgr.h"
+#include "MissionMgr.h"
+#include "GameClientShell.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -221,6 +225,17 @@ void CHostConfig::SetInt(const char* sSection, const char* sKey, int nValue)
 		m_pBute->SetInt(sSection, sKey, nValue);
 }
 
+std::string CHostConfig::GetString(const char* sSection, const char* sKey, const char* sDefault)
+{
+	return m_pBute ? std::string(m_pBute->GetString(sSection, sKey, sDefault)) : std::string(sDefault);
+}
+
+void CHostConfig::SetString(const char* sSection, const char* sKey, const char* sValue)
+{
+	if (m_pBute)
+		m_pBute->SetString(sSection, sKey, sValue);
+}
+
 void CHostConfig::GetMaps(const char* sSection, std::vector<std::string>& maps)
 {
 	maps.clear();
@@ -250,4 +265,199 @@ void CHostConfig::SetMaps(const char* sSection, const std::vector<std::string>& 
 		sprintf(szKey, "Map%02d", i);
 		m_pBute->SetString(sSection, szKey, i < maps.size() ? maps[i].c_str() : "");
 	}
+}
+
+const char* GetHostGameSection(uint8 nHostGameType)
+{
+	switch (nHostGameType)
+	{
+	case kHostGameDeathmatch: return "Deathmatch";
+	case kHostGameDiscTournament: return "DiscTournament";
+	case kHostGameLightCycles: return "LightCycles";
+	case kHostGameTeamDeathmatch: return "TeamDeathmatch";
+	default: return "DiscArena";
+	}
+}
+
+// Retail CSHELL 0x100dfb40 reads these keys of [DiscArena] and [DiscTournament] into the option blocks.
+// TournamentMode is not read back in retail: the tournament is always single elimination.
+static void ReadDiscArenaOptions(CHostConfig& config, const char* sSection, bool bTournament, DiscArenaGameOptions& da)
+{
+	da.Clear();
+	if (bTournament)
+		da.nPreGameDelay = 30;
+	da.nMaxPlayers = (uint8)config.GetInt(sSection, "MaxPlayers", da.nMaxPlayers);
+	da.nMaxTeamSize = (uint8)config.GetInt(sSection, "MaxTeamSize", da.nMaxTeamSize);
+	da.bFriendlyFire = config.GetInt(sSection, "FriendlyFire", da.bFriendlyFire) > 0;
+	da.bDiscsInSpectator = config.GetInt(sSection, "DiscsInSpectator", da.bDiscsInSpectator) > 0;
+	da.bAllowAutoAim = config.GetInt(sSection, "AllowAutoAim", da.bAllowAutoAim) > 0;
+	da.nPointsPerMatch = (uint8)config.GetInt(sSection, "PointsPerMatch", da.nPointsPerMatch);
+	da.nMatchTimeLimit = (uint8)config.GetInt(sSection, "MatchTimeLimit", da.nMatchTimeLimit);
+	if (bTournament)
+		da.nTeamsToStart = (uint8)config.GetInt(sSection, "TeamsToStart", da.nTeamsToStart);
+	else
+	{
+		da.nWinLimit = (uint8)config.GetInt(sSection, "WinLimit", da.nWinLimit);
+		da.nTimeLimit = (uint8)config.GetInt(sSection, "TimeLimit", da.nTimeLimit);
+	}
+	da.nGamesPerMap = (uint8)config.GetInt(sSection, "GamesPerMap", da.nGamesPerMap);
+	da.nPreGameDelay = (uint8)config.GetInt(sSection, "PreGameDelay", da.nPreGameDelay);
+	da.nMaxPing = (uint16)config.GetInt(sSection, "MaxPing", da.nMaxPing);
+	da.nAirControl = (uint8)config.GetInt(sSection, "AirControl", da.nAirControl);
+	g_pLTClient->CPrint("HostConfig %s: team size %d, max players %d, %d points per match, match time %d min, pre-game delay %d s.",
+		config.GetName().c_str(), (int)da.nMaxTeamSize, (int)da.nMaxPlayers, (int)da.nPointsPerMatch, (int)da.nMatchTimeLimit, (int)da.nPreGameDelay);
+}
+
+// Retail CSHELL 0x100e0383 reads these keys into the light cycle option block. The bute sections ignore the case,
+// so the retail sections Lightcycles (MaxPlayers, maps) and LightCycles (the other keys) are one section.
+static void ReadLightCycleOptions(CHostConfig& config, const char* sSection, LightCycleMPGameOptions& lc)
+{
+	lc.Clear();
+	lc.nMaxPlayers = (uint8)config.GetInt(sSection, "MaxPlayers", lc.nMaxPlayers);
+	lc.nMaxTeamSize = (uint8)config.GetInt(sSection, "MaxTeamSize", lc.nMaxTeamSize);
+	lc.nTrailLength = (uint32)config.GetInt(sSection, "TrailLength", lc.nTrailLength);
+	lc.nGameSpeed = (uint32)config.GetInt(sSection, "GameSpeed", lc.nGameSpeed);
+	lc.nAllowedCycleType = (uint32)config.GetInt(sSection, "AllowedCycleType", lc.nAllowedCycleType);
+	lc.nWaitForPlayersTime = (uint8)config.GetInt(sSection, "WaitForPlayersTime", lc.nWaitForPlayersTime);
+	lc.nTotalRaces = (uint8)config.GetInt(sSection, "TotalRaces", lc.nTotalRaces);
+	lc.nTotalPoints = (uint16)config.GetInt(sSection, "TotalPoints", lc.nTotalPoints);
+	lc.nTotalTime = (uint16)config.GetInt(sSection, "TotalTime", lc.nTotalTime);
+	lc.nMaxPing = (uint16)config.GetInt(sSection, "MaxPing", lc.nMaxPing);
+
+	// The bit order of the retail mask (CSHELL 0x100df5d8..0x100df6da), the order of LightCyclePowerupType.
+	static const char* const s_aszPowerupKeys[] =
+	{
+		"PowerupAllowShield", "PowerupAllowTurbo", "PowerupAllowTrailSpike", "PowerupAllowMissile",
+		"PowerupAllowWallExtender", "PowerupAllowTurboCurse", "PowerupAllowGrab", "PowerupAllowTrailReset",
+		"PowerupAllowForceUse",
+	};
+	lc.nPowerups = 0;
+	for (uint32 i = 0; i < sizeof(s_aszPowerupKeys) / sizeof(s_aszPowerupKeys[0]); i++)
+	{
+		if (config.GetInt(sSection, s_aszPowerupKeys[i], 1) > 0)
+			lc.nPowerups |= (1u << i);
+	}
+
+	lc.nKillPointValue = (int8)config.GetInt(sSection, "KillPointValue", lc.nKillPointValue);
+	lc.nSelfKillPointValue = (int8)config.GetInt(sSection, "SelfKillPointValue", lc.nSelfKillPointValue);
+	lc.nWinRacePointValue = (int8)config.GetInt(sSection, "WinRacePointValue", lc.nWinRacePointValue);
+	g_pLTClient->CPrint("HostConfig %s: light cycles, team size %d, max players %d, %d races, %d points, %d min, speed %u, trail %u, powerups 0x%x, points kill %d self %d win %d.",
+		config.GetName().c_str(), (int)lc.nMaxTeamSize, (int)lc.nMaxPlayers, (int)lc.nTotalRaces, (int)lc.nTotalPoints, (int)lc.nTotalTime,
+		lc.nGameSpeed, lc.nTrailLength, lc.nPowerups, (int)lc.nKillPointValue, (int)lc.nSelfKillPointValue, (int)lc.nWinRacePointValue);
+}
+
+static const char* const kTeamColorKeys[] = { "Team1Color", "Team2Color" };
+
+bool HasDifferentTeamColors(CHostConfig& config)
+{
+	if (config.m_nGameType != kHostGameTeamDeathmatch)
+		return true;
+	const DerezGameOptions defaults;
+	const char* sSection = GetHostGameSection(config.m_nGameType);
+	return config.GetInt(sSection, kTeamColorKeys[0], defaults.nTeamColor[0]) != config.GetInt(sSection, kTeamColorKeys[1], defaults.nTeamColor[1]);
+}
+
+// Retail CSHELL 0x100e0383 and 0x100e0b56: the keys that [Deathmatch] and [TeamDeathmatch] share. The team keys are read for Team Derez only.
+static void ReadDerezRules(CHostConfig& config, const char* sSection, bool bTeams, DerezGameOptions& derez)
+{
+	derez.Clear();
+	derez.nMaxPlayers = (uint8)config.GetInt(sSection, "MaxPlayers", derez.nMaxPlayers);
+	derez.bAllowAutoAim = config.GetInt(sSection, "AllowAutoAim", derez.bAllowAutoAim) > 0;
+	derez.nWinLimit = (uint8)config.GetInt(sSection, "WinLimit", derez.nWinLimit);
+	derez.nTimeLimit = (uint8)config.GetInt(sSection, "TimeLimit", derez.nTimeLimit);
+	derez.nGamesPerMap = (uint8)config.GetInt(sSection, "GamesPerMap", derez.nGamesPerMap);
+	derez.nPreGameDelay = (uint8)config.GetInt(sSection, "PreGameDelay", derez.nPreGameDelay);
+	derez.nMaxPing = (uint16)config.GetInt(sSection, "MaxPing", derez.nMaxPing);
+	derez.nAirControl = (uint8)config.GetInt(sSection, "AirControl", derez.nAirControl);
+	g_pLTClient->CPrint("HostConfig %s: derez limit %d, time limit %d min, %d games per map, pre-game delay %d s, max ping %d, air control %d.", config.GetName().c_str(),
+		(int)derez.nWinLimit, (int)derez.nTimeLimit, (int)derez.nGamesPerMap, (int)derez.nPreGameDelay, (int)derez.nMaxPing, (int)derez.nAirControl);
+	if (!bTeams)
+		return;
+
+	derez.nMaxTeamSize = (uint8)config.GetInt(sSection, "MaxTeamSize", derez.nMaxTeamSize);
+	static const char* const s_aszNameKeys[] = { "Team1Name", "Team2Name" };
+	for (int i = 0; i < 2; i++)
+	{
+		derez.sTeamName[i] = config.GetString(sSection, s_aszNameKeys[i], "");
+		derez.nTeamColor[i] = (uint8)config.GetInt(sSection, kTeamColorKeys[i], derez.nTeamColor[i]);
+	}
+	g_pLTClient->CPrint("HostConfig %s: team size %d, teams %d \"%s\" and %d \"%s\".", config.GetName().c_str(), (int)derez.nMaxTeamSize,
+		(int)derez.nTeamColor[0], derez.sTeamName[0].c_str(), (int)derez.nTeamColor[1], derez.sTeamName[1].c_str());
+}
+
+static void ReadDerezOptions(CHostConfig& config, const char* sSection, DMGameOptions& dm)
+{
+	dm.m_nMaxPlayers = (uint8)config.GetInt(sSection, "MaxPlayers", 16);
+	dm.m_nRunSpeed = (uint8)config.GetInt(sSection, "RunSpeed", 120);
+}
+
+// Retail CSHELL 0x100e0b56 reads these [TeamDeathmatch] keys, with the defaults of CSHELL 0x100def56.
+static void ReadTeamDerezOptions(CHostConfig& config, const char* sSection, TeamDMGameOptions& tdm)
+{
+	tdm.m_nMaxPlayers = (uint8)config.GetInt(sSection, "MaxPlayers", 16);
+	tdm.m_bFriendlyFire = config.GetInt(sSection, "FriendlyFire", 0) > 0;
+	tdm.m_nRunSpeed = (uint8)config.GetInt(sSection, "RunSpeed", 120);
+}
+
+bool SetupHostGame(const CHostConfig& config, ServerGameOptions& options)
+{
+	switch (config.m_nGameType)
+	{
+	case kHostGameDeathmatch: options.m_eGameType = eGameTypeDeathmatch; break;
+	case kHostGameDiscArena: options.m_eGameType = eGameTypeDiscArena; break;
+	case kHostGameDiscTournament: options.m_eGameType = eGameTypeDiscTournament; break;
+	case kHostGameLightCycles: options.m_eGameType = eGameTypeMultiplayerLightcycles; break;
+	case kHostGameTeamDeathmatch: options.m_eGameType = eGameTypeTeamDeathmatch; break;
+	default:
+		g_pLTClient->CPrint("HostConfig %s: game type %d is not a retail multiplayer type.", config.GetName().c_str(), config.m_nGameType);
+		return false;
+	}
+
+	// GetMaps reads the bute file only; the configuration does not change.
+	const char* sSection = GetHostGameSection(config.m_nGameType);
+	const_cast<CHostConfig&>(config).GetMaps(sSection, options.m_lstMaps);
+	if (options.m_lstMaps.empty())
+	{
+		g_pLTClient->CPrint("HostConfig %s: [%s] has no map. The game cannot start.", config.GetName().c_str(), sSection);
+		return false;
+	}
+	if (options.m_eGameType == eGameTypeDiscArena || options.m_eGameType == eGameTypeDiscTournament)
+		ReadDiscArenaOptions(const_cast<CHostConfig&>(config), sSection, options.m_eGameType == eGameTypeDiscTournament, options.m_DiscArena);
+	if (options.m_eGameType == eGameTypeMultiplayerLightcycles)
+		ReadLightCycleOptions(const_cast<CHostConfig&>(config), sSection, options.m_LightCycleMP);
+	if (options.m_eGameType == eGameTypeDeathmatch)
+	{
+		ReadDerezOptions(const_cast<CHostConfig&>(config), sSection, options.GetDeathmatch());
+		ReadDerezRules(const_cast<CHostConfig&>(config), sSection, false, options.m_Derez);
+	}
+	if (options.m_eGameType == eGameTypeTeamDeathmatch)
+	{
+		ReadTeamDerezOptions(const_cast<CHostConfig&>(config), sSection, options.GetTeamDeathmatch());
+		ReadDerezRules(const_cast<CHostConfig&>(config), sSection, true, options.m_Derez);
+	}
+	options.SetCampaignName(DEFAULT_CAMPAIGN);
+	return g_pTronMissionButeMgr->InitMultiplayer(options.m_lstMaps);
+}
+
+bool LaunchHostGame(const CHostConfig& config)
+{
+	CUserProfile* pProfile = g_pProfileMgr->GetCurrentProfile();
+	if (!pProfile)
+		return false;
+	ServerGameOptions& options = pProfile->m_ServerGameOptions;
+	if (!SetupHostGame(config, options))
+		return false;
+
+	options.SetSessionName(config.m_sServerName.c_str());
+	options.m_sPassword = config.m_sPassword;
+	options.m_bUsePassword = !config.m_sPassword.empty();
+	options.m_nPort = config.m_nPort;
+	options.m_bLANOnly = config.m_bLANOnly;
+	g_pGameClientShell->SetGameType(options.m_eGameType);
+	g_pLTClient->CPrint("HostConfig %s: host %s on port %d, %d maps, first %s.", config.GetName().c_str(),
+		GameTypeToString(options.m_eGameType), options.m_nPort, (int)options.m_lstMaps.size(), options.m_lstMaps[0].c_str());
+
+	if (!g_pClientMultiplayerMgr->SetupServerHost(options.m_nPort, options.m_bLANOnly))
+		return false;
+	return !!g_pMissionMgr->StartGameNew();
 }

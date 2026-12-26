@@ -56,6 +56,7 @@
 #define MID_PLAYER_CLIENTMSG			119	// Client to server
 #define MID_PLAYER_OVERLAY				120 // Server to client
 #define MID_PLAYER_TELEPORT				121 // Client to server
+#define MID_TEAM_UPDATE					122 // Server to client: retail team update (OBJECT.LTO 0x101330c0, CSHELL 0x100be8e0). See TronTeamRecord.h.
 
 #define MID_PLAYER_TRANSMISSION			123 // Server to client
 #define MID_PLAYER_CHATMODE				124	// Client to server
@@ -206,6 +207,7 @@ enum SwitchingWorldsState
 #define MID_ANNOUNCEMENT_FINAL_VERSION			194	// Server to client: ANNOUNCEMENTFINALVERSIONNUMBER, no data. Retail id 244.
 #define MID_CONTINUOUS_FIRE_RELEASE				195	// Client to player object (object message): the fire key of a continuous fire weapon goes up. uint8 damage type. Retail id 140.
 #define MID_HIT_BY_CORRUPTION					196	// Server to client: infected ammo hits the player, or TESTHITBYCORRUPTION. No data. Retail id 151.
+#define MID_LEVEL_DEFAULTS						197	// Server to client, multiplayer: string system memory, uint8 count, then string name and string version of each default subroutine; then the same for the subroutines that are not installed. Retail id 193.
 #define MID_TESTBOT							220	// Both ways: the test bot (LT_TESTBOT). Not in retail.
 
 #define MID_SAVE_GAME                           181
@@ -236,6 +238,9 @@ enum LoadGameType
 #define MID_LOAD_FAILED							191
 #define MID_OBJECTIVES_DATA						192
 #define MID_SCMD								193
+
+// Retail Disc Arena and Disc Tournament messages: a sub id byte follows (OBJECT.LTO 0x1004b980, CSHELL 0x1000da80).
+#define MID_DISC_ARENA							200
 
 #define MID_MULTIPLAYER_DATA                    202
 #define MID_MULTIPLAYER_SERVERDIR				203 // server directory message

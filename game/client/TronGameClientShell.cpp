@@ -18,6 +18,13 @@
 
 #include "ClientMultiplayerMgr.h"
 #include "IServerDir.h"
+#include "DiscArenaClient.h"
+#include "LightCycleMPClient.h"
+#include "LightCycleSpectator.h"
+#include "TronClientTeams.h"
+#include "MultiplayerMovement.h"
+#include "DeathmatchPowerupShared.h"
+#include "SubroutineMgr.h"
 
 // Sample rate
 int g_nSampleRate = 44100;
@@ -119,8 +126,74 @@ void CTronGameClientShell::OnMessage(ILTMessage_Read *pMsg)
 	{
 		return;
 	}
+	// Retail 0x100be8e0: message 122 updates a team record in every team game.
+	if (nMessageID == MID_TEAM_UPDATE)
+	{
+		pMsg->Readuint8();
+		CTronClientTeams::Instance().OnTeamUpdate(pMsg);
+		return;
+	}
+	// Retail 0x100afca7: sub 0x96 of message 200 is a Deathmatch power-up in every game type.
+	if (nMessageID == MID_DISC_ARENA)
+	{
+		pMsg->Readuint8();
+		const uint8 nSub = pMsg->Readuint8();
+		if (nSub == DMPowerup::kPickupSub)
+		{
+			const uint8 nType = pMsg->Readuint8();
+			if (g_pSubroutineMgr)
+				g_pSubroutineMgr->OnDeathmatchPowerup(nType);
+			return;
+		}
+		pMsg->SeekTo(0);
+	}
+	// Retail 0x100afc80 gives message 200 to the arena manager in game types 5 and 6 only.
+	const GameType eGameType = GetGameType();
+	if (nMessageID == MID_DISC_ARENA && (eGameType == eGameTypeDiscArena || eGameType == eGameTypeDiscTournament))
+	{
+		pMsg->Readuint8();
+		CDiscArenaClient::Instance().OnMessage(pMsg);
+		return;
+	}
+	// Retail 0x100afcc7 gives message 200 to the Derez handler in game types 4 and 8.
+	if (nMessageID == MID_DISC_ARENA && (eGameType == eGameTypeDeathmatch || eGameType == eGameTypeTeamDeathmatch))
+	{
+		pMsg->Readuint8();
+		CTronClientTeams::Instance().OnDerezMessage(pMsg);
+		return;
+	}
+	// Retail 0x100afce2 gives message 200 to the light cycle handler in game type 7.
+	if (nMessageID == MID_DISC_ARENA && eGameType == eGameTypeMultiplayerLightcycles)
+	{
+		pMsg->Readuint8();
+		CLightCycleMPClient::Instance().OnMessage(pMsg);
+		return;
+	}
 
 	CGameClientShell::OnMessage(pMsg);
+}
+
+void CTronGameClientShell::OnKeyDown(int key, int rep)
+{
+	if (CLightCycleSpectator::Instance().OnKeyDown(key))
+		return;
+	CGameClientShell::OnKeyDown(key, rep);
+}
+
+// ----------------------------------------------------------------------- //
+//
+//	ROUTINE:	CTronGameClientShell::OnExitWorld()
+//
+//	PURPOSE:	The state of a multiplayer game ends with the world (retail 0x100a2d30)
+//
+// ----------------------------------------------------------------------- //
+
+void CTronGameClientShell::OnExitWorld()
+{
+	CTronClientTeams::Instance().OnExitWorld();
+	MultiplayerMovement::Restore();
+	m_PlayerMgr.SetFrozen(false);
+	CGameClientShell::OnExitWorld();
 }
 
 // ----------------------------------------------------------------------- //

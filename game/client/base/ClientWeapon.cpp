@@ -15,6 +15,7 @@
 #include "VarTrack.h"
 #include "LayoutMgr.h"
 #include "PlayerStats.h"
+#include "PlayerCamera.h"
 #include "GameClientShell.h"
 #include "ModelButeMgr.h"
 #include "PlayerMgr.h"
@@ -36,6 +37,7 @@
 #include "../SubroutineMgr.h"
 #include "../UtilitySubroutines.h"
 #include "../TRONPlayerStats.h"
+#include "../TronPlayerSkin.h"
 #include "CheatMgr.h"
 
 //
@@ -2044,8 +2046,9 @@ void CClientWeapon::Select()
 		// if its inactive, make it active and visible
 		SetDisable( false );
 
-		// [KLS 3/22/02] Only show the weapon in first-person
-		SetVisible((g_pPlayerMgr->IsFirstPerson() ? true : false));
+		// [KLS 3/22/02] Only show the weapon in first-person.
+		// A multiplayer spawn selects the default weapon in the frame where the camera goes to first person.
+		SetVisible((g_pPlayerMgr->GetPlayerCamera()->IsFirstPersonOrGoing() ? true : false));
 	}
 
 	SetState( W_SELECT );
@@ -5916,6 +5919,8 @@ void CClientWeapon::PopulateCreateStruct( ObjectCreateStruct *pOCS ) const
 		ModelId nModelID = ( pCharFX ) ? pCharFX->GetModelId() : static_cast< ModelId >( 0 );
 		SAFE_STRCPY( pOCS->m_SkinNames[ 0 ], g_pModelButeMgr->GetHandsSkinFilename( nModelID ) );
 	}
+
+	SetTronHandSkins( m_pWeapon, *pOCS );
 
 	// Create the weapon at it's actual position...
 

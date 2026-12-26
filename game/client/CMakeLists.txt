@@ -141,6 +141,7 @@ add_library(${PROJECT_NAME} SHARED
     base/MuzzleFlashFX.cpp
     base/MuzzleFlashParticleFX.cpp
     ../shared/NetDefs.cpp
+    ../shared/ServerQueryProtocol.cpp
     base/NodeController.cpp
     base/NodeLinesFX.cpp
     base/ObjectiveControl.cpp
@@ -248,6 +249,9 @@ add_library(${PROJECT_NAME} SHARED
     HUDChooser.cpp
     HUDCrosshair.cpp
     HUDEnergyTransfer.cpp
+    HUDDerezScores.cpp
+    HUDDiscMatches.cpp
+    HUDSingleString.cpp
     HUDHealthEnergy.cpp
     HUDPermissions.cpp
     HUDProgress.cpp
@@ -276,6 +280,7 @@ add_library(${PROJECT_NAME} SHARED
     ScreenGame.cpp
     BaseScreenHost.cpp
     BaseScreenJoin.cpp
+    LanServerQuery.cpp
     HostConfig.cpp
     ScreenHost.cpp
     ScreenHostConnection.cpp
@@ -298,12 +303,20 @@ add_library(${PROJECT_NAME} SHARED
     ScreenRatings.cpp
     ScreenSave.cpp
     ScreenServerInfo.cpp
+    ScreenTeamSelect.cpp
+    ScreenTDMTeamSelect.cpp
+    MultiplayerMovement.cpp
+    TronClientTeams.cpp
+    TronPlayerSkin.cpp
     ScreenSingle.cpp
     ScreenSubroutines.cpp
     Stdafx.cpp
     SubroutineMgr.cpp
     TRONClientWeaponAllocator.cpp
     TronGameClientShell.cpp
+    DiscArenaClient.cpp
+    LightCycleMPClient.cpp
+    LightCycleSpectator.cpp
     TronHUDMgr.cpp
     TronInterfaceMgr.cpp
     TronLayoutMgr.cpp
@@ -355,6 +368,7 @@ add_library(${PROJECT_NAME} SHARED
     TestBotUndying.cpp
     TestBotStall.cpp
     TestBotEnergy.cpp
+    TestBotMenu.cpp
     TestBotSweep.cpp
     TestBotStalk.cpp
     TestBotParkour.cpp

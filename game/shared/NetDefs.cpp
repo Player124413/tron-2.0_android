@@ -21,7 +21,10 @@ static const char* g_kaGameTypeString[] =
 	"Cooperative",
 	"Deathmatch",
 	"TeamDeathmatch",
-	"DoomsDay"
+	"DoomsDay",
+	"DiscArena",
+	"DiscTournament",
+	"MultiplayerLightcycles"
 };
 
 const uint16 g_BandwidthClient[eBandwidth_Custom] =
@@ -62,5 +65,38 @@ GameType GameStringTypeToGameType( char const* pszGameType )
 			return ( GameType )i;
 	}
 
+	return eGameTypeSingle;
+}
+namespace
+{
+	const struct { GameType eType; uint8 nRetail; } g_kaRetailGameTypes[] =
+	{
+		{ eGameTypeSingle, 0 },
+		{ eGameTypeCooperative, 3 },
+		{ eGameTypeDeathmatch, 4 },
+		{ eGameTypeDiscArena, 5 },
+		{ eGameTypeDiscTournament, 6 },
+		{ eGameTypeMultiplayerLightcycles, 7 },
+		{ eGameTypeTeamDeathmatch, 8 },
+	};
+}
+
+uint8 GameTypeToRetail(GameType eType)
+{
+	for (size_t i = 0; i < sizeof(g_kaRetailGameTypes) / sizeof(g_kaRetailGameTypes[0]); i++)
+	{
+		if (g_kaRetailGameTypes[i].eType == eType)
+			return g_kaRetailGameTypes[i].nRetail;
+	}
+	return 0xFF;
+}
+
+GameType RetailToGameType(uint8 nRetail)
+{
+	for (size_t i = 0; i < sizeof(g_kaRetailGameTypes) / sizeof(g_kaRetailGameTypes[0]); i++)
+	{
+		if (g_kaRetailGameTypes[i].nRetail == nRetail)
+			return g_kaRetailGameTypes[i].eType;
+	}
 	return eGameTypeSingle;
 }

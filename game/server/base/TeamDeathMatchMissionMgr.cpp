@@ -16,6 +16,7 @@
 	#include "TeamDeathMatchMissionMgr.h"
 	#include "TeamMgr.h"
 	#include "MissionButeMgr.h"
+	#include "TronMissionButeMgr.h"
 
 
 // ----------------------------------------------------------------------- //
@@ -75,38 +76,6 @@ bool CTeamDeathMatchMissionMgr::Init()
 
 // ----------------------------------------------------------------------- //
 //
-//	ROUTINE:	CTeamDeathMatchMissionMgr::Update
-//
-//	PURPOSE:	Frame update.  Check for end level condition...
-//
-// ----------------------------------------------------------------------- //
-
-void CTeamDeathMatchMissionMgr::Update()
-{
-	// Check the teams to see if any of them have reached the score limit...
-	
-	if( m_ServerSettings.m_nScoreLimit > 0 && m_fStartTime >= 0.0f )
-	{
-		for( uint8 i = 0; i < CTeamMgr::Instance().GetNumTeams(); ++i )
-		{
-			CTeam *pTeam = CTeamMgr::Instance().GetTeam( i );
-			if( pTeam && (pTeam->GetScore() >= m_ServerSettings.m_nScoreLimit) )
-			{
-				CTeamMgr::Instance( ).WonRound( i );
-				g_pLTServer->CPrint( "ScoreLimit reached." );
-				NextRound();
-			}
-		}
-	}
-
-
-	// Skip the CDeathMatchMissionMgr::Update() but be sure to call up...
-
-	CServerMissionMgr::Update( );
-}
-
-// ----------------------------------------------------------------------- //
-//
 //	ROUTINE:	CTeamDeathMatchMissionMgr::FinishExitLevel
 //
 //	PURPOSE:	Finish the exitlevel we started....
@@ -138,15 +107,15 @@ bool CTeamDeathMatchMissionMgr::StartGame(ILTMessage_Read& msg )
 	sms.m_bUseSkills = false;
 	sms.m_bFriendlyFire = sgo.GetTeamDeathmatch().m_bFriendlyFire;
 	sms.m_nRunSpeed = sgo.GetTeamDeathmatch().m_nRunSpeed;
-	sms.m_nScoreLimit = sgo.GetTeamDeathmatch().m_nScoreLimit;
-	sms.m_nTimeLimit = sgo.GetTeamDeathmatch().m_nTimeLimit;
-	sms.m_nRounds = sgo.GetTeamDeathmatch().m_nRounds;
 	sms.m_nFragScore = sgo.GetTeamDeathmatch().m_nFragScore;
-	sms.m_nTagScore = sgo.GetTeamDeathmatch().m_nTagScore;;
+	sms.m_nTagScore = sgo.GetTeamDeathmatch().m_nTagScore;
+	DisableMissionLimits(sms);
 
 	SetServerSettings(sms);
 
-	if( !g_pMissionButeMgr->Init( MISSION_DM_FILE ))
+	// Retail OBJECT.LTO 0x100d89e6: game types 4 and 8 use the same Derez mission manager (0x100db440),
+	// so Team Derez reads the worlds of the host and their INFO.TXT default weapons.
+	if( !g_pTronMissionButeMgr->InitMultiplayer( sgo.m_lstMaps ))
 		return false;
 
 	if( !CServerMissionMgr::StartGame( msg ))
@@ -200,11 +169,9 @@ bool CTeamDeathMatchMissionMgr::HandleMultiplayerOptions( HCLIENT hSender, ILTMe
 	sms.m_bUseSkills = false;
 	sms.m_bFriendlyFire = sgo.GetTeamDeathmatch().m_bFriendlyFire;
 	sms.m_nRunSpeed = sgo.GetTeamDeathmatch().m_nRunSpeed;
-	sms.m_nScoreLimit = sgo.GetTeamDeathmatch().m_nScoreLimit;
-	sms.m_nTimeLimit = sgo.GetTeamDeathmatch().m_nTimeLimit;
-	sms.m_nRounds = sgo.GetTeamDeathmatch().m_nRounds;
 	sms.m_nFragScore = sgo.GetTeamDeathmatch().m_nFragScore;
-	sms.m_nTagScore = sgo.GetTeamDeathmatch().m_nTagScore;;
+	sms.m_nTagScore = sgo.GetTeamDeathmatch().m_nTagScore;
+	DisableMissionLimits(sms);
 
 	SetServerSettings(sms);
 

@@ -18,9 +18,11 @@ class CButeMgr;
 // Retail game type values of the [Settings] GameType key.
 enum HostGameType
 {
+	kHostGameDeathmatch = 4,
 	kHostGameDiscArena = 5,
 	kHostGameDiscTournament = 6,
 	kHostGameLightCycles = 7,
+	kHostGameTeamDeathmatch = 8,
 };
 
 // One retail server configuration. The file keeps the sections that the port does not read.
@@ -46,6 +48,8 @@ public:
 	// A key of a game type section. Without a configuration file, Get returns nDefault.
 	int			GetInt(const char* sSection, const char* sKey, int nDefault);
 	void		SetInt(const char* sSection, const char* sKey, int nValue);
+	std::string	GetString(const char* sSection, const char* sKey, const char* sDefault);
+	void		SetString(const char* sSection, const char* sKey, const char* sValue);
 
 	// The maps of a game type section: the keys Map00, Map01... up to the first missing key.
 	void		GetMaps(const char* sSection, std::vector<std::string>& maps);
@@ -72,5 +76,16 @@ private:
 };
 
 CHostConfig& GetHostConfig();
+
+class ServerGameOptions;
+
+// Sets the game type and the worlds of options from the configuration, and fills the client mission list.
+// The section of the maps is the game type name. Returns false with a log line if the game cannot start.
+bool SetupHostGame(const CHostConfig& config, ServerGameOptions& options);
+const char* GetHostGameSection(uint8 nHostGameType);
+// Retail CRES 3726: the two team colours of Team Derez must be different.
+bool HasDifferentTeamColors(CHostConfig& config);
+// Starts a hosted game of the configuration. Returns false with a log line if it cannot start.
+bool LaunchHostGame(const CHostConfig& config);
 
 #endif

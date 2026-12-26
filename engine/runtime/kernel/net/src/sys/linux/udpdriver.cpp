@@ -14,6 +14,10 @@
 #include <errno.h>
 #endif
 
+#ifdef __EMSCRIPTEN__
+#include "web_net.h"
+#endif
+
 #ifndef DE_SERVER_COMPILE
 #include "consolecommands.h"
 #endif // DE_SERVER_COMPILE
@@ -1243,6 +1247,10 @@ CPacket_Read CUDPConn::GetPacket()
 
 bool CUDPConn::IsInTrouble()
 {
+#ifdef __EMSCRIPTEN__
+	if (web_net_is_lost())
+		return true;
+#endif
 	uint32 nCurTime = timeGetTime();
 	// Act like everything's OK if we're not waiting for anything from them
 	if (!m_bWaitingForPingResponse)
@@ -1702,6 +1710,12 @@ static int32 udp_GetNextClientPort(int32& bindAttemptCount)
 // it is filled in with the final address used.
 SOCKET udp_BindToPort(sockaddr_in *pAddr, sockaddr_in *pFinalAddr)
 {
+#ifdef __EMSCRIPTEN__
+	// The browser build has one datagram channel, to the relay (web_net.h). The first SendTo opens it.
+	const SOCKET k_hWebSocket = 0x7FFF;
+	return k_hWebSocket;
+#endif
+
 	SOCKET ret;
 	int status;
 	socklen_t nameBufSize;
@@ -1787,6 +1801,23 @@ SOCKET udp_BindToPort(sockaddr_in *pAddr, sockaddr_in *pFinalAddr)
 }
 
 
+// Waits until the socket has data or nTimeoutMS passes.
+static void udp_WaitReadable(SOCKET theSocket, uint32 nTimeoutMS)
+{
+#ifdef __EMSCRIPTEN__
+	web_net_wait((int)nTimeoutMS);
+	return;
+#endif
+
+	fd_set aReadSet;
+	FD_ZERO(&aReadSet);
+	FD_SET(theSocket, &aReadSet);
+	timeval cWait;
+	cWait.tv_sec = nTimeoutMS / 1000;
+	cWait.tv_usec = (nTimeoutMS % 1000) * 1000;
+	select(theSocket + 1, &aReadSet, NULL, NULL, &cWait);
+}
+
 // Tries to receive incoming data for the socket.  Returns true if data was successfully received
 bool udp_RecvFromSocket(SOCKET theSocket, CPacket_Read *pPacket, sockaddr_in *pSender, int *pResultStatus = 0)
 {
@@ -1794,8 +1825,17 @@ bool udp_RecvFromSocket(SOCKET theSocket, CPacket_Read *pPacket, sockaddr_in *pS
 	uint8 aRecvBuffer[k_nMaxUDPPacketSize];
 
 	// Get the data.
+#ifdef __EMSCRIPTEN__
+	int status = web_net_receive(aRecvBuffer, k_nMaxUDPPacketSize, *pSender);
+	if (status == 0)
+	{
+		status = SOCKET_ERROR;
+		errno = EWOULDBLOCK;
+	}
+#else
 	socklen_t fromSize = sizeof(sockaddr_in);
 	int status = recvfrom(theSocket, (char*)aRecvBuffer, k_nMaxUDPPacketSize, 0, (struct sockaddr*)pSender, &fromSize);
+#endif
 	if (pResultStatus)
 		*pResultStatus = status;
 	if (status == SOCKET_ERROR)
@@ -1861,12 +1901,18 @@ CUDPDriver::CUDPDriver()
 	m_DriverFlags = NETDRIVER_TCPIP;
 	m_nCurPingID = 0;
 	memset((void*)&m_cGUID, 0, sizeof(m_cGUID));
+	m_aListenWakePipe[0] = m_aListenWakePipe[1] = -1;
 }
 
 
 CUDPDriver::~CUDPDriver()
 {
 	Term();
+	for (int nEnd = 0; nEnd < 2; ++nEnd)
+	{
+		if (m_aListenWakePipe[nEnd] >= 0)
+			close(m_aListenWakePipe[nEnd]);
+	}
 }
 
 
@@ -1999,8 +2045,12 @@ bool CUDPDriver::SendTo(SOCKET theSocket, const CPacket_Read &cPacket, sockaddr_
 		}
 	}
 
+#ifdef __EMSCRIPTEN__
+	status = web_net_send(*pSendTo, aSendBuffer, nDataLen) ? nDataLen : SOCKET_ERROR;
+#else
 	status = sendto(theSocket, (char*)aSendBuffer, nDataLen,
 		0, (sockaddr*)pSendTo, sizeof(*pSendTo));
+#endif
 
 	return status != SOCKET_ERROR;
 }
@@ -2068,6 +2118,11 @@ LTRESULT CUDPDriver::StartQuery(const char *pInfo)
 
 	// Clear our old list of sessions.
 	EndQuery();
+
+#ifdef __EMSCRIPTEN__
+	dsi_ConsolePrint("UDP: a browser cannot search for servers. Join by the address of a relay.");
+	return LT_ERROR;
+#endif
 
 	int32 bindPort = udp_GetFirstClientPort();
 	int32 bindAttempts = 0;
@@ -2273,6 +2328,15 @@ LTRESULT CUDPDriver::UpdateQuery()
 		// GameType?
 		pQuery->m_nGameType = cIncomingPacket.Readuint8();
 
+		// A retail host does not send the player count.
+		pQuery->m_nPlayers = 0;
+		pQuery->m_nMaxPlayers = 0;
+		if (cIncomingPacket.TellEnd() >= 16)
+		{
+			pQuery->m_nPlayers = cIncomingPacket.Readuint8();
+			pQuery->m_nMaxPlayers = cIncomingPacket.Readuint8();
+		}
+
 		// We've gotten a response from this one.  Stop bothering them.
 		pQuery->m_nQueriesRemaining = 0;
 	}
@@ -2316,6 +2380,8 @@ LTRESULT CUDPDriver::GetQueryResults(NetSession* &pListHead)
 
 				pSession->m_bHasPassword = pQuery->m_bPassword;
 				pSession->m_nGameType = pQuery->m_nGameType;
+				pSession->m_dwCurConnections = pQuery->m_nPlayers;
+				pSession->m_dwMaxConnections = pQuery->m_nMaxPlayers;
 
 				pSession->m_pNext = pListHead;
 				pListHead = pSession;
@@ -2499,6 +2565,10 @@ void CUDPDriver::FlushUnknownMessageQueue()
 
 void CUDPDriver::Update()
 {
+#ifdef __EMSCRIPTEN__
+	Thread_Listen();
+#endif
+
 	CSAccess cConnProtect(&m_cCS_Connections);
 
 	FlushInternalQueues();
@@ -2529,17 +2599,25 @@ void CUDPDriver::Disconnect(CBaseConn *id, EDisconnectReason reason, bool bSendM
 
 	pConn = (CUDPConn*)id;
 
+	// A nested call from DisconnectNotify finds the connection out of the list already.
+	bool bInList = false;
+	for (MPOS pCurPos = m_Connections.GetHeadPosition(); pCurPos && !bInList; )
+		bInList = (m_Connections.GetNext(pCurPos) == pConn);
+	if (!bInList)
+		return;
+
 	if(g_CV_UDPDebug)
 	{
 		dsi_ConsolePrint("UDP: CUDPDriver::Disconnect (%d) on %d.%d.%d.%d:%d",
 			reason, EXPAND_ADDR(pConn->m_RemoteAddr));
 	}
 
-	m_pNetMgr->DisconnectNotify(id, reason);
+	// DisconnectNotify can end the shell, and Term2 then deletes every connection in the list.
+	// Take this one out of the list first, so that it is deleted once.
+	m_Connections.RemoveAt(&pConn->m_Node);
 	if (bSendMessage)
 		pConn->SendDisconnectMessage( reason );
-
-	m_Connections.RemoveAt(&pConn->m_Node);
+	m_pNetMgr->DisconnectNotify(id, reason);
 	delete pConn;
 }
 
@@ -2552,6 +2630,11 @@ LTRESULT CUDPDriver::HostSession(NetHost* pHost)
 
 	// Clear everything we've got so far..
 	Term2(false,true);
+
+#ifdef __EMSCRIPTEN__
+	dsi_ConsolePrint("UDP: a browser cannot host a game: it cannot listen on a port");
+	return LT_ERROR;
+#endif
 
 	port = (uint16)pHost->m_Port;
 	if(port == 0)
@@ -2641,6 +2724,10 @@ void CUDPDriver::HandleUnconnectedData(CPacket_Read &cPacket, sockaddr_in *pSend
 			cResponse.Writeuint8(nQueryNum);
 			cResponse.Writebool(m_bPassword);
 			cResponse.Writeuint8(m_nGameType);
+			// The port adds the player count after the retail fields. A reader without this addition stops before it.
+			// The host player plays on the local connection, so it is one more than the UDP connections.
+			cResponse.Writeuint8((uint8)LTMIN(m_Connections.GetCount() + 1, 255u));
+			cResponse.Writeuint8((uint8)LTMIN(m_nMaxConnections + 1, 255u));
 			m_cCS_SessionData.Leave();
 
 			SendTo(m_Socket, CPacket_Read(cResponse), pSender);
@@ -2724,6 +2811,21 @@ void CUDPDriver::HandleUnconnectedData(CPacket_Read &cPacket, sockaddr_in *pSend
 				CConnectRequest cConnRequest;
 				cConnRequest.m_pConnection = pConn;
 				LT_MEM_TRACK_ALLOC(m_cConnectQueue.push_back(cConnRequest), LT_MEM_TYPE_NETWORKING);
+			}
+
+			// Anyone can send this request: log at most one line a second.
+			static uint32 s_nLastRefusalLog = 0;
+			static uint32 s_nRefusalsNotLogged = 0;
+			if (!bAllow && (timeGetTime() - s_nLastRefusalLog) < 1000)
+			{
+				++s_nRefusalsNotLogged;
+			}
+			else if (!bAllow)
+			{
+				dsi_ConsolePrint("UDP: Refused conn request from %d.%d.%d.%d:%d: %s (%u more refused since the last line)",
+					EXPAND_ADDR(*pSender), bWrongVersion ? "the app GUID differs" : "the server is full", s_nRefusalsNotLogged);
+				s_nLastRefusalLog = timeGetTime();
+				s_nRefusalsNotLogged = 0;
 			}
 
 			// Send a response
@@ -3153,8 +3255,10 @@ LTRESULT CUDPDriver::ReallyJoinSession( bool bOpenNewSocket, sockaddr_in *addr )
 		}
 	}
 
+#ifndef __EMSCRIPTEN__
 	// Tell the listen thread to pause.
 	m_hEvent_Thread_Listen_Pause.Set( );
+	WakeListenThread();
 	
 // temporarily compiled out of all but Win32 builds (this will change soon)
 //#ifdef _WIN32
@@ -3176,20 +3280,13 @@ LTRESULT CUDPDriver::ReallyJoinSession( bool bOpenNewSocket, sockaddr_in *addr )
 		}
 
 		// thread is paused 
-		if ( m_hEvent_Thread_Listen_Paused.IsSet() )
+		if ( m_hEvent_Thread_Listen_Paused.Block(10) == BLOCK_EVENTSET )
 		{
 			break; 
 		}
 
-
-		// give others threads a break
-#ifdef _LINUX
-		::sched_yield();
-#else
-		Sleep(10);
-#endif
-
 	}
+#endif // __EMSCRIPTEN__
 
 	
 	CPacket_Write cConnectionPacket_Write;
@@ -3226,7 +3323,18 @@ LTRESULT CUDPDriver::ReallyJoinSession( bool bOpenNewSocket, sockaddr_in *addr )
 		// See if we've gotten a response yet.
 		CPacket_Read cResponsePacket;
 		if (!udp_RecvFromSocket(m_Socket, &cResponsePacket, &senderAddr))
+		{
+			udp_WaitReadable(m_Socket, 10);
+#ifdef __EMSCRIPTEN__
+			if (web_net_is_lost())
+			{
+				dsi_ConsolePrint("UDP: no connection to the relay %s", addrStr);
+				ltRes = LT_ERROR;
+				break;
+			}
+#endif
 			continue;
+		}
 
 		if (cResponsePacket.Readuint32() != UNCONNECTED_DATA_TOKEN)
 		{
@@ -3318,6 +3426,9 @@ LTRESULT CUDPDriver::ReallyJoinSession( bool bOpenNewSocket, sockaddr_in *addr )
 
 	if ( !bConnected )
 	{
+#ifdef __EMSCRIPTEN__
+		StopThread_Listen();
+#endif
 		GENERATE_ERROR(2, CUDPDriver::JoinSession, ltRes, addrStr);
 		return ltRes;
 	}
@@ -3344,6 +3455,11 @@ LTRESULT CUDPDriver::ConnectTCP( const char* sAddress)
 
 LTRESULT CUDPDriver::SendTcpIp(const CPacket_Read &cMsg, const char *sAddr, uint32 port)
 {
+#ifdef __EMSCRIPTEN__
+	// The only channel goes to the relay of the current game.
+	return LT_ERROR;
+#endif
+
 	sockaddr_in addr;
 
 	if (m_Socket == INVALID_SOCKET)
@@ -3502,6 +3618,11 @@ LTRESULT CUDPDriver::SendPing(const char *pAddr, uint16 nPort, uint32 nID)
 
 LTRESULT CUDPDriver::SendPing(const char *pAddr, uint16 nPort, uint32 nID)
 {
+#ifdef __EMSCRIPTEN__
+	// The only channel goes to the relay of the current game.
+	return LT_ERROR;
+#endif
+
 	sockaddr_in cAddr;
 
 	LTRESULT ltRes = OpenSocket( NULL );
@@ -3697,6 +3818,11 @@ uint32 CUDPDriver::Thread_Listen()
 
 void CUDPDriver::StartThread_Listen()
 {
+#ifdef __EMSCRIPTEN__
+	// No threads in the browser build: Update() calls Thread_Listen.
+	return;
+#endif
+
 	if (m_cListenThread.IsCreated())
 	{
 		return;
@@ -3704,32 +3830,58 @@ void CUDPDriver::StartThread_Listen()
 
 	ASSERT(m_Socket != INVALID_SOCKET);
 
+	if (m_aListenWakePipe[0] < 0)
+	{
+		if (pipe(m_aListenWakePipe) == 0)
+		{
+			fcntl(m_aListenWakePipe[0], F_SETFL, fcntl(m_aListenWakePipe[0], F_GETFL, 0) | O_NONBLOCK);
+			fcntl(m_aListenWakePipe[1], F_SETFL, fcntl(m_aListenWakePipe[1], F_GETFL, 0) | O_NONBLOCK);
+		}
+		else
+		{
+			dsi_ConsolePrint("UDP: pipe() failed (%s): the listen thread wakes only at its select timeout", strerror(errno));
+			m_aListenWakePipe[0] = m_aListenWakePipe[1] = -1;
+		}
+	}
+
 	m_cListenThread.Create(&ThreadBootstrap_Listen, (void*) this);
 	m_cEvent_Thread_Listen_Ready.Block();
 }
 
+void CUDPDriver::WakeListenThread()
+{
+	if (m_aListenWakePipe[1] < 0)
+		return;
+	const char nByte = 0;
+	// The pipe is non-blocking: a full pipe already holds a wake-up.
+	if (write(m_aListenWakePipe[1], &nByte, 1) < 0 && errno != EAGAIN)
+		dsi_ConsolePrint("UDP: write to the wake pipe failed (%s)", strerror(errno));
+}
+
 void CUDPDriver::StopThread_Listen()
 {
-	// Signal the shutdown
-	m_hEvent_Thread_Listen_Shutdown.Set();
+#ifdef __EMSCRIPTEN__
+	web_net_close();
+	m_Socket = INVALID_SOCKET;
+	return;
+#endif
 
-	// Closing the socket is the only way to release the thread...  :(
+	// Stop the thread before the socket closes: a closed fd number can come back from
+	// the next socket(), and close() does not wake a select() in another thread.
+	m_hEvent_Thread_Listen_Shutdown.Set();
+	WakeListenThread();
+
+	if (m_cListenThread.IsCreated())
+	{
+		m_cListenThread.WaitForExit();
+	}
+
 	if( m_Socket != INVALID_SOCKET )
 	{
-#ifdef __LINUX
 		close ( m_Socket );
-#else
-		closesocket ( m_Socket );
-#endif
 		m_Socket = INVALID_SOCKET;
 	}
 
-	// Wait for it to shut down
-	if (m_cListenThread.IsCreated())
-	{	
-		m_cListenThread.WaitForExit();
-	}
-	
 	// Clean up
 	m_hEvent_Thread_Listen_Shutdown.Clear();
 	m_hEvent_Thread_Listen_Pause.Clear( );
@@ -3751,6 +3903,10 @@ uint32 CUDPDriver::Thread_Listen()
 	cTimeout.tv_sec = k_nListenThread_Timeout / 1000;
 	cTimeout.tv_usec = (k_nListenThread_Timeout % 1000) * 1000;
 
+	// StopThread_Listen closes the socket only after this thread ends.
+	const SOCKET hSocket = m_Socket;
+	const int nWakeFd = m_aListenWakePipe[0];
+
 	// Ok, we're starting now...
 	m_cEvent_Thread_Listen_Ready.Set();
 
@@ -3761,8 +3917,11 @@ uint32 CUDPDriver::Thread_Listen()
 		CPacket_Read cIncomingPacket;
 		sockaddr_in senderAddr;
 		int nRecvStatus;
-		if (!udp_RecvFromSocket(m_Socket, &cIncomingPacket, &senderAddr, &nRecvStatus))
+		if (!udp_RecvFromSocket(hSocket, &cIncomingPacket, &senderAddr, &nRecvStatus))
 		{
+#ifdef __EMSCRIPTEN__
+			return nResult;
+#endif
 			// Jump out if the socket's being shut down
 			if (m_hEvent_Thread_Listen_Shutdown.IsSet())
 			{
@@ -3799,18 +3958,11 @@ uint32 CUDPDriver::Thread_Listen()
 						break; 
 					}
 
-					// thread is paused 
-					if ( m_hEvent_Thread_Listen_Pause.IsSet() )
+					// The main thread sets the pause event again to resume.
+					if ( m_hEvent_Thread_Listen_Pause.Block(10) == BLOCK_EVENTSET )
 					{
 						break; 
 					}
-
-					// give others threads a break
-#ifdef _LINUX
-					::sched_yield();
-#else
-					Sleep(10);
-#endif
 				}
 
 				// we were signaled to shutdown 
@@ -3830,10 +3982,19 @@ uint32 CUDPDriver::Thread_Listen()
 				// Reset the read state
 				fd_set aReadSet;
 				FD_ZERO(&aReadSet);
-				FD_SET(m_Socket, &aReadSet);
+				FD_SET(hSocket, &aReadSet);
+				if (nWakeFd >= 0)
+					FD_SET(nWakeFd, &aReadSet);
 
 				// Wait...
-				int status = select(m_Socket + 1, &aReadSet, NULL, NULL, &cTimeout);
+				timeval cWait = cTimeout;
+				int status = select(LTMAX((int)hSocket, nWakeFd) + 1, &aReadSet, NULL, NULL, &cWait);
+				if (status > 0 && nWakeFd >= 0 && FD_ISSET(nWakeFd, &aReadSet))
+				{
+					char aDrain[64];
+					while (read(nWakeFd, aDrain, sizeof(aDrain)) > 0) {}
+					continue;
+				}
 				// Did we time out?
 				if (status == 0)
 				{
@@ -3927,7 +4088,11 @@ uint32 CUDPDriver::Thread_Listen()
 				cMsg.m_cSender = senderAddr;
 				// Handle an unknown message the next time we update
 				CSAccess cUnknownMessageProtect(&m_cCS_UnknownMessages);
-				LT_MEM_TRACK_ALLOC(m_cUnknownMessages.push_back(cMsg), LT_MEM_TYPE_NETWORKING);
+				// Anyone can send these packets. The queue grows until the next update, and a level load has no update.
+				if (m_cUnknownMessages.size() < k_nMaxUnknownMessages)
+				{
+					LT_MEM_TRACK_ALLOC(m_cUnknownMessages.push_back(cMsg), LT_MEM_TYPE_NETWORKING);
+				}
 			}
 		}
 	}

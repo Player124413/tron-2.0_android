@@ -95,8 +95,11 @@ class CPlayerObj : public CCharacter
 		void ResetAfterDeath();
 		void ResetMultiplayerSkills();
         void SetSpectatorMode(LTBOOL bOn);
+		// Retail +0x30ec: a spectator does not die outside the world box.
+		void SetSpectatorFlag(bool bOn) { m_bSpectatorMode = bOn; }
         void SetInvisibleMode(LTBOOL bOn);
 		void ToggleGodMode();
+		bool IsGodMode() const { return !!m_bGodMode; }
 
 		// Makes player invulnerable for a period of time.
 		void SetRespawnInvulnerability( );
@@ -171,6 +174,11 @@ class CPlayerObj : public CCharacter
 		bool HandleRemoveAllBadAIMessage( );
 
 		void SetNetClientData( NetClientData const& NetClientData );
+
+		// The colour of the [MultiplayerModels] model (retail +0x381d) and the colour of the player profile (retail +0x381e).
+		void	SetModelColor( int nColor );
+		uint8	GetModelColor( ) const { return m_nModelColor; }
+		uint8	GetOwnModelColor( ) const { return m_nOwnModelColor; }
 		char const* GetNetUniqueName( );
 
 		void	SetChatting(LTBOOL bChatting);
@@ -508,6 +516,10 @@ class CPlayerObj : public CCharacter
 
 		// Multiplayer data
 		std::string	m_sNetNameUnique;
+
+		void		CopyModelSkins( ObjectCreateStruct& ocs ) const;
+		uint8		m_nModelColor;
+		uint8		m_nOwnModelColor;
 		int			m_nRespawnCount;
 
 		LTBOOL		m_bHasDoneHandshake; // Is the handshaking done yet?

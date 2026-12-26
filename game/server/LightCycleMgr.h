@@ -75,7 +75,8 @@ class CLightCycleMgr
 		void	AddCorner(HOBJECT hObj, const LTVector& vPoint);
 
 		// Derezzes the cycle and its trail, then calls the rider.
-		void	Crash(HOBJECT hObj, const LTVector& vPoint);
+		// hKiller is the owner of the trail or the cycle that the rider hit, or NULL.
+		void	Crash(HOBJECT hObj, const LTVector& vPoint, HOBJECT hKiller = LTNULL, bool bTellRules = true);
 
 		// KILLALLAILC: every AI rider crashes where it is.
 		void	KillAllAI();
@@ -193,16 +194,25 @@ class CLightCycleMgr
 		const CLightCycleTrail*	GetSensedPiece(const Cyclist* pCyclist, uint32* pnPieces) const;
 
 		Cyclist*		FindCyclist(HOBJECT hObj) const;
+		Cyclist*		FindCyclistById(uint16 nId) const;
 		void			SendAdd(const Cyclist* pCyclist, HCLIENT hClient);
 		void			SendPoint(uint8 nSubMsg, const Cyclist* pCyclist, const LTVector& vPoint);
 		void			DeleteCyclist(uint32 i);
 		// The body test of a move (retail 0x100bbba0). Returns true if the mover crashes.
 		bool			TestBodies(Cyclist* pMover, const LTVector& vFrom, const LTVector& vTo);
+		// Two bodies meet at vPoint. Returns true if the mover crashes.
+		bool			TouchBodies(Cyclist* pMover, Cyclist* pOther, const LTVector& vPoint);
+		// True if the mover must meet the body of the other cycle to reach vHit on its trail.
+		bool			IsHeadOnHit(const Cyclist* pMover, const Cyclist* pOther, const LTVector& vHit) const;
+		// A client reports a hit on the trail of pOther. Returns true if it is a head-on collision that crashes the mover.
+		bool			MeetHeadOn(Cyclist* pMover, Cyclist* pOther, const LTVector& vHit);
 		bool			IsInvulnerable(const Cyclist* pCyclist) const;
 		// LT_DEBUG_LIGHTCYCLE: logs a rider move that crosses the trail of the player.
 		void			LogPlayerTrailCrossing(const Cyclist* pRider, const LTVector& vTo) const;
 		void			LogFirstMove(Cyclist* pCyclist, float fNow);
 		HOBJECT			GetPlayerCyclist() const;
+		// Gives a player crash to the rules of game type 7. bBoth: hKiller crashed in the same collision.
+		void			TellRulesCrash(HOBJECT hVictim, HOBJECT hKiller, bool bBoth) const;
 		HOBJECT			FindNearestAI(const LTVector& vPoint) const;
 
 		struct Missile

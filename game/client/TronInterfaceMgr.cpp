@@ -178,6 +178,17 @@ LTBOOL CTronInterfaceMgr::OnCommandOn(int command)
 
 		case COMMAND_ID_SUBROUTINE_MENU :
 		{
+			// Retail 0x100a654b: in multiplayer the key opens the team screen of the game type: 40 for types 5..7, 41 for
+			// Team Derez. Derez has none.
+			if (IsMultiplayerGame())
+			{
+				const GameType eType = g_pGameClientShell->GetGameType();
+				if (m_eGameState == GS_PLAYING && eType >= eGameTypeDiscArena && eType <= eGameTypeMultiplayerLightcycles)
+					SwitchToScreen(SCREEN_ID_TEAM_SELECT);
+				else if (m_eGameState == GS_PLAYING && eType == eGameTypeTeamDeathmatch)
+					SwitchToScreen(SCREEN_ID_TDM_TEAM_SELECT);
+				break;
+			}
 			if (m_eGameState == GS_PLAYING)
 			{
 				SwitchToScreen(SCREEN_ID_SUBROUTINES);
@@ -254,6 +265,26 @@ LTBOOL CTronInterfaceMgr::OnMessage(uint8 messageID, ILTMessage_Read *pMsg)
 {
 	switch(messageID)
 	{
+		case MID_LEVEL_DEFAULTS:
+		{
+			char szText[64] = "";
+			pMsg->ReadString(szText, sizeof(szText));
+			const std::string sMemory = szText;
+			std::vector<DefaultSubroutine> aLists[2];
+			for (std::vector<DefaultSubroutine>& lstSubs : aLists)
+			{
+				lstSubs.resize(pMsg->Readuint8());
+				for (DefaultSubroutine& sub : lstSubs)
+				{
+					pMsg->ReadString(szText, sizeof(szText));
+					sub.sName = szText;
+					pMsg->ReadString(szText, sizeof(szText));
+					sub.sVersion = szText;
+				}
+			}
+			m_SubroutineMgr.SetLevelDefaults(sMemory, aLists[0], aLists[1]);
+			return LTTRUE;
+		}
 		case MID_SUBROUTINE_OBTAINED:
 		{
   			char pName[64];
@@ -509,6 +540,15 @@ void CTronInterfaceMgr::OnSubroutineObtained(PendingSubroutine &sub)
 	char* pName = &sub.sName[0];
 	char* pState = &sub.sState[0];
 	char* pCondition = &sub.sCondition[0];
+
+	// Retail 0x100a8256: Derez and Team Derez ask nothing. Each subroutine is gold, and it replaces the owned copy.
+	if (IsDerezGame())
+	{
+		char szGold[] = "gold";
+		char szNormal[] = "normal";
+		m_SubroutineMgr.GivePlayerSubroutine(pName, szGold, szNormal);
+		return;
+	}
 
 	const PlayerSubroutine* pOwned = LTNULL;
 	for (const PlayerSubroutine* pSub : m_SubroutineMgr.GetPlayerSubroutines())

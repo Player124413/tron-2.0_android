@@ -33,6 +33,9 @@ namespace
 		kStrDiscArena = 3921,
 		kStrDiscTournament = 3922,
 		kStrLightCycles = 3923,
+		kStrDerez = 3700,
+		kStrTeamDerez = 3701,
+		kStrSameTeamColors = 3726,
 		kStrCreate = 3932,
 		kStrHelpCreate = 3933,
 		kStrRename = 3934,
@@ -256,12 +259,6 @@ void CBaseScreenHost::FillConfigList()
 	bool bHasConfig = !sCurrent.empty();
 	m_pRename->Enable(bHasConfig);
 	m_pDelete->Enable(bHasConfig);
-	// The Tron disc and light cycle game types do not exist in the port, so Launch cannot start a retail game.
-	m_pLaunch->Enable(LTFALSE);
-	static bool s_bLaunchLogged = false;
-	if (!s_bLaunchLogged)
-		g_pLTClient->CPrint("HostScreen: Launch is disabled. The Tron disc and light cycle game types are not ported.");
-	s_bLaunchLogged = true;
 	for (int i = 0; i < kNumTabs; i++)
 	{
 		bool bPorted = m_pScreenMgr->GetScreenFromID(kTabScreens[i]) != LTNULL;
@@ -274,6 +271,12 @@ void CBaseScreenHost::FillConfigList()
 		}
 		m_pTabs[i]->Enable(bHasConfig && bPorted && i != m_eTab);
 	}
+}
+
+void CBaseScreenHost::UpdateLaunchButton()
+{
+	CHostConfig& config = GetHostConfig();
+	m_pLaunch->Enable(!config.GetName().empty());
 }
 
 void CBaseScreenHost::UpdateInfoTexts()
@@ -289,11 +292,14 @@ void CBaseScreenHost::UpdateInfoTexts()
 	case kHostGameDiscArena: nGameTypeStr = kStrDiscArena; break;
 	case kHostGameDiscTournament: nGameTypeStr = kStrDiscTournament; break;
 	case kHostGameLightCycles: nGameTypeStr = kStrLightCycles; break;
+	case kHostGameDeathmatch: nGameTypeStr = kStrDerez; break;
+	case kHostGameTeamDeathmatch: nGameTypeStr = kStrTeamDerez; break;
 	default:
 		g_pLTClient->CPrint("HostScreen: unknown game type %d in %s. It shows as Disc Arena.", config.m_nGameType, config.GetName().c_str());
 		break;
 	}
 	FormatRetailText(kStrGameType, szText, sizeof(szText), RetailText(nGameTypeStr).c_str());
+	UpdateLaunchButton();
 	m_pGameTypeText->SetString(szText);
 }
 
@@ -423,6 +429,22 @@ uint32 CBaseScreenHost::OnCommand(uint32 dwCommand, uintptr_t dwParam1, uint32 d
 {
 	switch (dwCommand)
 	{
+	case CMD_HOST_LAUNCH:
+		UpdateData();
+		SaveTab();
+		GetHostConfig().Save();
+		if (!HasDifferentTeamColors(GetHostConfig()))
+		{
+			MBCreate mb;
+			mb.eType = LTMB_OK;
+			g_pInterfaceMgr->ShowMessageBox(RetailText(kStrSameTeamColors).c_str(), &mb);
+			return 1;
+		}
+		if (!LaunchHostGame(GetHostConfig()))
+		{
+			g_pInterfaceMgr->LoadFailed();
+		}
+		return 1;
 	case CMD_HOST_SELECT_CONFIG:
 		{
 			uint16 nIndex = m_pConfigList->GetSelectedIndex();

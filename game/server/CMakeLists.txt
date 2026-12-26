@@ -239,6 +239,7 @@ add_library(${PROJECT_NAME} SHARED
     base/ModItem.cpp
     base/MusicMgr.cpp
     ../shared/NetDefs.cpp
+    ../shared/ServerQueryProtocol.cpp
     base/NodeLine.cpp
     base/NoPlayerTrigger.cpp
     base/ObjectiveSprite.cpp
@@ -356,6 +357,15 @@ add_library(${PROJECT_NAME} SHARED
     CamFX.cpp
     Finder.cpp
     EnergyZone.cpp
+    ArenaStartPoint.cpp
+    HealthZone.cpp
+    Arena.cpp
+    DiscArenaRules.cpp
+    DerezRules.cpp
+    MPRulesHelpers.cpp
+    TronPlayerColor.cpp
+    LightCycleMPRules.cpp
+    DeathmatchPowerup.cpp
     TronTurret.cpp
     ArchiveBin.cpp
     BuildNote.cpp
@@ -395,7 +405,8 @@ add_library(${PROJECT_NAME} SHARED
     TestBotAIPath.cpp
     TestBotThreats.cpp
     RunRecorderServer.cpp
-    TestBotSandbox.cpp)
+    TestBotSandbox.cpp
+    ServerQueryHost.cpp)
 
 # Android loads the modules with dlopen by bare soname out of the APK's native library directory, so
 # they have to be .so files there; the desktop keeps the extension of the Windows build.

@@ -17,6 +17,8 @@
 #include "SurfaceFunctions.h"
 #include "CharacterFX.h"
 #include "LightCycleClientMgr.h"
+#include "LightCycleSpectator.h"
+#include <algorithm>
 
 extern CGameClientShell* g_pGameClientShell;
 
@@ -95,11 +97,20 @@ LTBOOL CTronHUDMgr::Init()
 	m_itemArray.push_back(&m_Procedurals);
 	m_itemArray.push_back(&m_SubChooser);
 	m_itemArray.push_back(&m_AnnouncementMsgs);
+	m_itemArray.push_back(&m_DiscMatches);
+	m_itemArray.push_back(&m_SingleString);
 
 	g_pCrosshair = &m_Crosshair;
 	g_pAnnouncementMsgs = &m_AnnouncementMsgs;
 
-    return CHUDMgr::Init();
+	if (!CHUDMgr::Init())
+		return LTFALSE;
+
+	// The Tron board takes the place of the NOLF2 board of the base class.
+	std::replace(m_itemArray.begin(), m_itemArray.end(), (CHUDItem*)&m_Scores, (CHUDItem*)&m_DerezScores);
+	m_Scores.Term();
+	g_pScores = &m_DerezScores;
+	return m_DerezScores.Init();
 }
 
 
@@ -107,6 +118,13 @@ void CTronHUDMgr::Render()
 {
 	UpdateLightCycleMode();
 	CHUDMgr::Render();
+	CLightCycleSpectator::Instance().RenderLabel();
+}
+
+void CTronHUDMgr::Term()
+{
+	CLightCycleSpectator::Instance().Term();
+	CHUDMgr::Term();
 }
 
 void CTronHUDMgr::UpdateLightCycleMode()

@@ -12,6 +12,7 @@
 
 #include "StdAfx.h"
 #include "GameClientShell.h"
+#include "../HostConfig.h"
 #include "../TronInterfaceMgr.h"
 #include "../RetailStrings.h"
 #include "../SubroutineMgr.h"
@@ -1190,6 +1191,18 @@ uint32 CGameClientShell::OnEngineInitialized(RMode *pMode, LTGUID *pAppGuid)
 
 		if( nHost && pProfile )
 		{
+			// Retail hosts a multiplayer game from a server configuration of ServerData.
+			if( !pProfile->m_sServerConfig.empty( ))
+			{
+				CHostConfig& config = GetHostConfig( );
+				if( !config.Load( pProfile->m_sServerConfig.c_str( )) || !LaunchHostGame( config ))
+				{
+					g_pLTClient->CPrint( "+host: the server configuration %s cannot start.", pProfile->m_sServerConfig.c_str( ));
+					GetInterfaceMgr( )->LoadFailed( );
+				}
+				return LT_OK;
+			}
+
 			bool bOk = true;
 
 			// Initialize the mission mgr with the appropriate file based on game type...
@@ -1233,6 +1246,7 @@ uint32 CGameClientShell::OnEngineInitialized(RMode *pMode, LTGUID *pAppGuid)
 
 			// Start the server..
 
+			SetGameType( pProfile->m_ServerGameOptions.m_eGameType );
 			bOk = bOk && g_pClientMultiplayerMgr->SetupServerHost( pProfile->m_ServerGameOptions.m_nPort , pProfile->m_ServerGameOptions.m_bLANOnly );
 			bOk = bOk && g_pMissionMgr->StartGameNew();
 			
@@ -1733,7 +1747,7 @@ void CGameClientShell::UpdatePlaying()
 						(( uint32 ) abs( (int)(nDeltaTimeC - nDeltaTicks) ) > g_nTolerance ) )
 					{
 						g_pLTClient->CPrint( "Speedhack kick" );
-						g_pLTClient->CPrint( "nDeltaTimeC %d", nDeltaTimeC );
+						g_pLTClient->CPrint( "nDeltaTimeC %lld", (long long)nDeltaTimeC );
 						g_pLTClient->CPrint( "nDeltaTicks %d", nDeltaTicks );
 						g_pLTClient->CPrint( "nDeltaClientTime %d", nDeltaClientTime );
 					
@@ -5180,20 +5194,28 @@ void CGameClientShell::SetGameType(GameType eGameType)
 
 	switch( eGameType )
 	{
-		// Single player and coop use the same weapon files...
+		// Single player, coop and light cycles use the same weapon files...
 
 		case eGameTypeSingle:
 		case eGameTypeCooperative:
+		case eGameTypeMultiplayerLightcycles:
 		{
 			g_pWeaponMgr->LoadOverrideButes( WEAPON_DEFAULT_FILE );
 		}
 		break;
 
-		case eGameTypeDeathmatch:
-		case eGameTypeTeamDeathmatch:
+		case eGameTypeDiscArena:
+		case eGameTypeDiscTournament:
 		case eGameTypeDoomsDay:
 		{
 			g_pWeaponMgr->LoadOverrideButes( WEAPON_DEFAULT_MULTI_FILE );
+		}
+		break;
+
+		case eGameTypeDeathmatch:
+		case eGameTypeTeamDeathmatch:
+		{
+			g_pWeaponMgr->LoadOverrideButes( WEAPON_DEFAULT_DM_FILE );
 		}
 		break;
 		

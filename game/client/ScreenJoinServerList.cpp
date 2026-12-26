@@ -34,6 +34,10 @@ namespace
 		kStrFilters = 3449,
 		kStrTypeAny = 3450,
 		kStrDiscArena = 3451,
+		kStrDiscTournament = 3452,
+		kStrLightCycles = 3453,
+		kStrDerez = 3713,
+		kStrTeamDerez = 3714,
 		kStrPlayersLabel = 3455,
 		kStrTypeLabel = 3454,
 		kStrHelpRefresh = 3942,
@@ -67,13 +71,63 @@ namespace
 	};
 
 	const uint8 kHeaderFontSize = 14;
-	const uint8 kFirstRetailGameType = 5;
+	// Retail CSHELL 0x100689c9..0x10068a98: the type filter lists Any, then these types. The type column uses the same strings.
+	const struct { uint8 nRetailType; int nStr; } kTypeEntries[] =
+	{
+		{ 5, kStrDiscArena }, { 6, kStrDiscTournament }, { 7, kStrLightCycles }, { 4, kStrDerez }, { 8, kStrTeamDerez },
+	};
 	const int kPingLimits[] = { 0, 100, 200, 400 };
 	enum { kPlayersAny, kPlayersNotFull, kPlayersOneOrMore, kPlayersSome };
 
 	const char* const kColumnAttributes[CScreenJoinServerList::kNumColumns] =
 	{
 		"LockColumn", "DedicatedColumn", "NameColumn", "PingColumn", "PlayersColumn", "TypeColumn", "MapColumn"
+	};
+
+	// Retail CSHELL 0x101cce22 and 0x100693f9 draw the icons with 16 pixels at each resolution. The port scales them.
+	const float kArrowSize = 16.0f;
+	// The height of a row, so that the icons of two rows do not overlap.
+	const float kRowIconSize = 13.0f;
+
+	void DrawIcon(HTEXTURE hTexture, float x, float y, float fSize)
+	{
+		if (!hTexture)
+			return;
+		LT_POLYGT4 poly;
+		g_pDrawPrim->SetRGBA(&poly, argbWhite);
+		g_pDrawPrim->SetXYWH(&poly, x, y, fSize, fSize);
+		g_pDrawPrim->SetUVWH(&poly, 0.0f, 0.0f, 1.0f, 1.0f);
+
+		g_pDrawPrim->SetTransformType(DRAWPRIM_TRANSFORM_SCREEN);
+		g_pDrawPrim->SetZBufferMode(DRAWPRIM_NOZ);
+		g_pDrawPrim->SetClipMode(DRAWPRIM_NOCLIP);
+		g_pDrawPrim->SetFillMode(DRAWPRIM_FILL);
+		g_pDrawPrim->SetColorOp(DRAWPRIM_MODULATE);
+		g_pDrawPrim->SetAlphaTestMode(DRAWPRIM_NOALPHATEST);
+		g_pDrawPrim->SetAlphaBlendMode(DRAWPRIM_BLEND_MOD_SRCALPHA);
+		g_pDrawPrim->SetTexture(hTexture);
+		g_pDrawPrim->DrawPrim(&poly, 1);
+	}
+
+	class CServerRow : public CLTGUIColumnCtrl
+	{
+	public:
+		void SetIcon(int nIcon, const char* szTexture, int nX)
+		{
+			m_hIcon[nIcon] = g_pInterfaceResMgr->GetTexture(szTexture);
+			m_nIconX[nIcon] = nX;
+		}
+
+		void Render()
+		{
+			CLTGUIColumnCtrl::Render();
+			for (int i = 0; IsVisible() && i < 2; i++)
+				DrawIcon(m_hIcon[i], m_pos.x + m_nIconX[i] * m_fScale, (float)m_pos.y, kRowIconSize * m_fScale);
+		}
+
+	private:
+		HTEXTURE	m_hIcon[2] = { LTNULL, LTNULL };
+		int			m_nIconX[2] = { 0, 0 };
 	};
 
 	CScreenJoinServerList* GetServerListScreen()
@@ -97,7 +151,9 @@ namespace
 CScreenJoinServerList::CScreenJoinServerList() : CBaseScreenJoin(kTabServerList)
 {
 	memset(m_nColumnX, 0, sizeof(m_nColumnX));
-	m_nSortColumn = kColName;
+	memset(m_pHeaders, 0, sizeof(m_pHeaders));
+	// Retail 0x10068245: the list has no order until the player clicks a header.
+	m_nSortColumn = kColLock;
 	m_bSortUp = true;
 	m_nPingFilter = 0;
 	m_nPlayerFilter = 0;
@@ -132,8 +188,9 @@ LTBOOL CScreenJoinServerList::Build()
 	for (const Header& header : kHeaders)
 	{
 		CLTGUITextCtrl* pHeader = AddTextItem(RetailText(header.nStr).c_str(), header.nCommand, header.nHelp,
-			LTIntPt(tablePos.x + m_nColumnX[header.nColumn], tablePos.y), LTTRUE);
+			LTIntPt(tablePos.x + m_nColumnX[header.nColumn], tablePos.y));
 		pHeader->SetFont(LTNULL, kHeaderFontSize);
+		m_pHeaders[header.nColumn] = pHeader;
 		UseRetailHelp(header.nHelp);
 	}
 
@@ -153,22 +210,23 @@ LTBOOL CScreenJoinServerList::Build()
 		g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterPos"), LTTRUE);
 	pFilters->Enable(LTFALSE);
 
-	CLTGUICycleCtrl* pPing = AddCycle("", LTNULL, 0, &m_nPingFilter, g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterPingPos"), LTTRUE);
+	CLTGUICycleCtrl* pPing = AddCycle("", LTNULL, 0, &m_nPingFilter, g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterPingPos"));
 	for (int i = 0; i < 4; i++)
 		pPing->AddString(RetailText(kStrPingAny + i).c_str());
 	pPing->NotifyOnChange(CMD_SL_PING_FILTER, this);
 
 	CLTGUICycleCtrl* pPlayers = AddCycle(RetailText(kStrPlayersLabel).c_str(), LTNULL, 0, &m_nPlayerFilter,
-		g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterPlayerPos"), LTTRUE);
+		g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterPlayerPos"));
 	const int kPlayerStrings[] = { kStrPlayersAny, kStrPlayersNotFull, kStrPlayersOne, kStrPlayersSome };
 	for (int nStr : kPlayerStrings)
 		pPlayers->AddString(RetailText(nStr).c_str());
 	pPlayers->NotifyOnChange(CMD_SL_PLAYER_FILTER, this);
 
 	CLTGUICycleCtrl* pType = AddCycle(RetailText(kStrTypeLabel).c_str(), LTNULL, 0, &m_nTypeFilter,
-		g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterTypePos"), LTTRUE);
-	for (int i = 0; i < 4; i++)
-		pType->AddString(RetailText(kStrTypeAny + i).c_str());
+		g_pLayoutMgr->GetScreenCustomPoint(eId, "FilterTypePos"));
+	pType->AddString(RetailText(kStrTypeAny).c_str());
+	for (const auto& entry : kTypeEntries)
+		pType->AddString(RetailText(entry.nStr).c_str());
 	pType->NotifyOnChange(CMD_SL_TYPE_FILTER, this);
 
 	m_pStatus = AddTextItem(RetailText(kStrStatusIdle).c_str(), LTNULL, LTNULL,
@@ -190,11 +248,20 @@ LTBOOL CScreenJoinServerList::Build()
 	m_pPort->AddColumn(szPort, 50);
 	UseRetailHelp(kStrHelpPort);
 
-	static bool s_bLogged = false;
-	if (!s_bLogged)
-		g_pLTClient->CPrint("JoinServerList: LAN sessions have no map or dedicated flag, so the Map column stays empty. The lock and dedicated icons and the sort arrows are not drawn.");
-	s_bLogged = true;
 	return LTTRUE;
+}
+
+// Retail CSHELL 0x100692d5..0x10069426: the arrow of the sort order is 16 units left of the header.
+LTBOOL CScreenJoinServerList::Render(HSURFACE hDestSurf)
+{
+	const LTBOOL bResult = CBaseScreenJoin::Render(hDestSurf);
+	if (CLTGUITextCtrl* pHeader = m_pHeaders[m_nSortColumn])
+	{
+		const float fSize = kArrowSize * g_pInterfaceResMgr->GetYRatio();
+		const LTIntPt pos = pHeader->GetPos();
+		DrawIcon(g_pInterfaceResMgr->GetTexture(m_bSortUp ? "interface\\icons\\sort_up.dtx" : "interface\\icons\\sort_down.dtx"), pos.x - fSize, (float)pos.y, fSize);
+	}
+	return bResult;
 }
 
 void CScreenJoinServerList::SetStatus(int nStr)
@@ -209,6 +276,7 @@ void CScreenJoinServerList::FindServers()
 	m_RowServers.clear();
 	if (s_bInternet)
 	{
+		StopServerQuery();
 		s_Servers.clear();
 		SelectServer(-1);
 		SetStatus(kStrStatusIdle);
@@ -220,8 +288,14 @@ void CScreenJoinServerList::FindServers()
 	g_pInterfaceResMgr->DrawMessage(RetailText(kStrStatusQuerying).c_str());
 	QueryLANServers(s_nScanPort);
 	g_pLTClient->ClearInput();
-	SetStatus(kStrStatusIdle);
 	g_pLTClient->CPrint("JoinServerList: %d LAN server(s) on port %u.", (int)s_Servers.size(), s_nScanPort);
+	StartServerScan(s_nScanPort);
+	OnServersChanged();
+}
+
+void CScreenJoinServerList::OnServersChanged()
+{
+	SetStatus(IsQuerying() ? kStrStatusQuerying : kStrStatusIdle);
 	FillList();
 }
 
@@ -236,8 +310,7 @@ bool CScreenJoinServerList::PassesFilters(const JoinServer& server) const
 	case kPlayersSome: if (server.nPlayers < 1 || server.nPlayers >= server.nMaxPlayers) return false; break;
 	default: break;
 	}
-	// The type filter entries are the retail game types 5, 6 and 7 in order.
-	return m_nTypeFilter == 0 || server.nGameType == m_nTypeFilter + kFirstRetailGameType - 1;
+	return m_nTypeFilter == 0 || (m_nTypeFilter <= ARRAY_LEN(kTypeEntries) && server.nGameType == kTypeEntries[m_nTypeFilter - 1].nRetailType);
 }
 
 void CScreenJoinServerList::FillList()
@@ -264,6 +337,7 @@ void CScreenJoinServerList::FillList()
 		case kColPlayers: return sa.nPlayers < sb.nPlayers;
 		case kColName: return stricmp(sa.sName.c_str(), sb.sName.c_str()) < 0;
 		case kColType: return sa.nGameType < sb.nGameType;
+		case kColMap: return stricmp(sa.sMap.c_str(), sb.sMap.c_str()) < 0;
 		default: return false;
 		}
 	});
@@ -272,17 +346,30 @@ void CScreenJoinServerList::FillList()
 	for (size_t r = 0; r < m_RowServers.size(); r++)
 	{
 		const JoinServer& server = s_Servers[m_RowServers[r]];
-		CLTGUIColumnCtrl* pRow = CreateColumnCtrl(CMD_SL_SELECT_SERVER, LTNULL);
-		pRow->SetFont(LTNULL, kHeaderFontSize);
+		CServerRow* pRow = debug_new(CServerRow);
+		if (!pRow->Create(CMD_SL_SELECT_SERVER, LTNULL, g_pInterfaceResMgr->GetFont(g_pLayoutMgr->GetScreenFontFace((eScreenID)m_nScreenID)), kHeaderFontSize, this))
+		{
+			debug_delete(pRow);
+			return;
+		}
+		pRow->ApplyPosition(g_pInterfaceResMgr->GetYRatio(), g_pInterfaceResMgr->Get4x3Offset());
+		pRow->SetColors(m_SelectedColor, m_NonSelectedColor, m_DisabledColor);
+		if (server.bPassword)
+			pRow->SetIcon(0, "interface\\icons\\locked_server.dtx", m_nColumnX[kColLock]);
+		if (server.bDedicated)
+			pRow->SetIcon(1, "interface\\icons\\dedicated_server.dtx", m_nColumnX[kColDedicated]);
 		char szPing[16], szPlayers[32];
 		snprintf(szPing, sizeof(szPing), "%u", server.nPing);
 		snprintf(szPlayers, sizeof(szPlayers), "%u/%u", server.nPlayers, server.nMaxPlayers);
 		std::string sType;
-		if (server.nGameType >= kFirstRetailGameType && server.nGameType < kFirstRetailGameType + 3)
-			sType = RetailText(kStrDiscArena + server.nGameType - kFirstRetailGameType);
-		else
+		for (const auto& entry : kTypeEntries)
+		{
+			if (entry.nRetailType == server.nGameType)
+				sType = RetailText(entry.nStr);
+		}
+		if (sType.empty())
 			g_pLTClient->CPrint("JoinServerList: %s has game type %d, not a Tron game type. Its type column is empty.", server.GetAddress().c_str(), server.nGameType);
-		const char* kTexts[kNumColumns] = { "", "", server.sName.c_str(), szPing, szPlayers, sType.c_str(), "" };
+		const char* kTexts[kNumColumns] = { "", "", server.sName.c_str(), szPing, szPlayers, sType.c_str(), server.sMap.c_str() };
 		for (int c = 0; c < kNumColumns; c++)
 		{
 			int nWidth = (c + 1 < kNumColumns ? m_nColumnX[c + 1] : m_nColumnX[c] + 120) - m_nColumnX[c];
@@ -310,7 +397,7 @@ void CScreenJoinServerList::OnFocus(LTBOOL bFocus)
 		UpdateData(LTFALSE);
 		// The two tabs are one screen for the player: a return from Server Info does not query again.
 		if (m_pScreenMgr->GetLastScreenID() == SCREEN_ID_SERVER_INFO)
-			FillList();
+			OnServersChanged();
 		else
 			FindServers();
 	}

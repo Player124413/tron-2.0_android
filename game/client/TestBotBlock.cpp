@@ -13,7 +13,7 @@
 // - a block aims at the thrower of the disc, with the lead of its walk, if the block kills it or it is a shield IC;
 // - while one block kills the target, the bot holds the block and does not throw: a thrown disc leaves the hand without
 //   a block until it comes back;
-// - a shield IC blocks the disc of the player, but not a deflected disc: the bot keeps the disc and blocks. If the shield
+// - a far shield IC blocks the disc of the player, but not a deflected disc: the bot keeps the disc and blocks. If the shield
 //   IC does not throw for 8 s, the fight takes the shield weapon against it again;
 // - the block is held only against a weapon whose damage type the block stops.
 namespace
@@ -77,7 +77,7 @@ bool CTestBot::PowerBlockKeepsDisc(const std::string& sId, const ThreatInfo* pTa
 	{
 		m_Fight.mapLogged[sKey] = true;
 		m_Fight.nPowerShieldKeeps++;
-		Log(sId, "info", BlockFormat("%s is a shield IC: it blocks a thrown disc, not a deflected one; keep the disc and block (power block %.0f, its health %.0f)",
+		Log(sId, "info", BlockFormat("%s is a shield IC: it blocks a far thrown disc, not a deflected one; keep the disc and block (power block %.0f, its health %.0f)",
 			pTarget->sName.c_str(), PowerBlockDamage(), pTarget->fHealth));
 	}
 	return true;
@@ -166,6 +166,28 @@ void CTestBot::PowerBlockAim(const std::string& sId)
 
 std::string CTestBot::PowerBlockCounts() const
 {
-	if (!m_Fight.bBlockMode) return std::string();
-	return BlockFormat(", block mode: power %.0f, %d power aims, %d power waits, %d shield disc keeps", PowerBlockDamage(), m_Fight.nPowerAims, m_Fight.nPowerWaits, m_Fight.nPowerShieldKeeps);
+	std::string sFriend = m_Fight.nFriendBlockStops ? BlockFormat(", %d blocks dropped for a friend", m_Fight.nFriendBlockStops) : std::string();
+	if (!m_Fight.bBlockMode) return sFriend;
+	return BlockFormat(", block mode: power %.0f, %d power aims, %d power waits, %d shield disc keeps", PowerBlockDamage(), m_Fight.nPowerAims, m_Fight.nPowerWaits, m_Fight.nPowerShieldKeeps) + sFriend;
+}
+
+bool CTestBot::BlockHitsFriend(const std::string& sId)
+{
+	// campaign-chain12 F8 m09-03: a held block sends a stopped disc along the view, and the Shield_prism damage killed
+	// 11099_MP near RegCharge01 (the mission failed). With a friend near the view line, the block stays up.
+	const float kDeflectReach = 1500.0f;
+	if (PowerBlockDamage() <= 0.0f) return false;
+	float fCos = cosf(m_fPitch);
+	LTVector vDir(fCos * sinf(m_fYaw), -sinf(m_fPitch), fCos * cosf(m_fYaw));
+	LTVector vEye = GetEyePos(), vFriend;
+	if (!FriendNearShot(vEye, vEye + vDir * kDeflectReach, vFriend)) return false;
+	std::string sKey = BlockFormat("friend block %.0f", floorf(Now() / 5.0f));
+	if (!m_Fight.mapLogged[sKey])
+	{
+		m_Fight.mapLogged[sKey] = true;
+		m_Fight.nFriendBlockStops++;
+		Log(sId, "info", BlockFormat("no block: a character that is not hostile at (%.0f %.0f %.0f) is near the way of a deflected disc (power %.0f)",
+			vFriend.x, vFriend.y, vFriend.z, PowerBlockDamage()));
+	}
+	return true;
 }

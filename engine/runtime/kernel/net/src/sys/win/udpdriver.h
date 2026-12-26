@@ -50,6 +50,8 @@ public:
         memset(m_QueryTimes, 0, sizeof(m_QueryTimes));
         m_Ping = 0.0f;
 		m_nQueriesRemaining = 0;
+		m_nPlayers = 0;
+		m_nMaxPlayers = 0;
     }
 
     CUDPQuery(const CUDPQuery &other) : m_pName(LTNULL) 
@@ -93,6 +95,8 @@ public:
     char *m_pName;       // Session name.  LTNULL if we haven't gotten a response.
 	bool m_bPassword;	// Does it have a password?
 	uint8 m_nGameType;	// what type of game?
+	uint8 m_nPlayers;	// 0 if the host does not send the player count.
+	uint8 m_nMaxPlayers;
     float m_QueryTime;    // When we sent our query.
     float m_Ping;
 };
@@ -617,6 +621,7 @@ protected:
 
 	enum {
 		k_nReconnection_Delay = 10000, // Re-connection lockout delay, in ms
+		k_nMaxUnknownMessages = 256, // Packets without a connection that wait for the next update
 		k_nListenThread_Timeout = 30000, // Time-out on the listen thread, in ms
 	};
 	
@@ -632,6 +637,9 @@ private:
 	CLTThreadEvent m_hEvent_Thread_Listen_Shutdown;
 	CLTThreadEvent m_hEvent_Thread_Listen_Pause;
 	CLTThreadEvent m_hEvent_Thread_Listen_Paused;
+	// A byte on this pipe wakes the listen thread from its select.
+	int m_aListenWakePipe[2];
+	void WakeListenThread();
 
 
 /*

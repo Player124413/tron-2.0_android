@@ -60,6 +60,7 @@ static enum MovieOrderEnum
 bool g_bLAN = false;
 
 #include "../SubroutineMgr.h"
+#include "../RetailStrings.h"
 
 static MovieOrderEnum gMovieOrder[] =
 {
@@ -1103,6 +1104,12 @@ void CInterfaceMgr::UpdateExitingLevelState()
 			}
 			bShowEndMissionScreen = false;
 		}
+		// Retail CSHELL has no CScreenEndDMMission (the port has no SCREEN_ID_END_DM_MISSION screen either):
+		// a Derez round end and a light cycle map change go to the preload screen, as a level exit.
+		const GameType eType = g_pGameClientShell->GetGameType();
+		const bool bDerez = eType == eGameTypeDeathmatch || eType == eGameTypeTeamDeathmatch || eType == eGameTypeMultiplayerLightcycles;
+		if (bDerez)
+			bShowEndMissionScreen = false;
 		if (bShowEndMissionScreen)
 		{
 			switch( g_pGameClientShell->GetGameType( ))
@@ -1124,8 +1131,6 @@ void CInterfaceMgr::UpdateExitingLevelState()
 		{
 			switch( g_pGameClientShell->GetGameType( ))
 			{
-				case eGameTypeTeamDeathmatch:
-				case eGameTypeDeathmatch:
 				case eGameTypeDoomsDay:
 				{
 					SwitchToScreen(SCREEN_ID_END_DM_MISSION);
@@ -1181,7 +1186,15 @@ void CInterfaceMgr::UpdateLoadingLevelState()
 		}
 
 
-		if (IsTeamGameType() && !g_pClientMultiplayerMgr->HasSelectedTeam())
+		const bool bTeamScreen = GetScreenMgr()->GetScreenFromID(SCREEN_ID_PLAYER_TEAM) != LTNULL;
+		if (IsTeamGameType() && !g_pClientMultiplayerMgr->HasSelectedTeam() && !bTeamScreen)
+		{
+			static bool s_bLogged = false;
+			if (!s_bLogged)
+				g_pLTClient->CPrint("InterfaceMgr: no NOLF2 team screen. In Team Derez the server message 200/0x35 opens the team screen 41.");
+			s_bLogged = true;
+		}
+		if (IsTeamGameType() && !g_pClientMultiplayerMgr->HasSelectedTeam() && bTeamScreen)
 		{
 			SwitchToScreen(SCREEN_ID_PLAYER_TEAM);
 		}
@@ -1950,73 +1963,35 @@ LTBOOL CInterfaceMgr::OnMessage(uint8 messageID, ILTMessage_Read *pMsg)
 			bool bFragged = pMsg->Readbool( );
             uint32 nVictim = pMsg->Readuint32();
             uint32 nScorer = pMsg->Readuint32();
+			const DamageType eType = (DamageType)pMsg->Readuint8();
 
 			CLIENT_INFO *pVictim = m_ClientInfo.GetClientByID(nVictim);
 			CLIENT_INFO *pScorer = m_ClientInfo.GetClientByID(nScorer);
 
-            char szTmp[128] = "";
+			// Retail CSHELL 0x100bf0d3..0x100bf294: Tron has no tags, and every score message is a derez message. A Power
+			// Block derez has its own lines (950..952) and a voice for its two players. An endless fall has the line 595.
+			(void)bFragged;
+			const char* szVictim = m_ClientInfo.GetPlayerName(nVictim);
+			const char* szScorer = m_ClientInfo.GetPlayerName(nScorer);
+			const bool bByAI = nScorer == (uint32)-1;
+			const bool bPowerBlock = (eType == DT_POWERBLOCK);
+			int nStr;
 			if (nVictim == nLocalID)
-			{
-				// Scored againsts self.
-				if (nVictim == nScorer)
-				{
-					if( bFragged )
-						FormatString(IDS_KILLEDMYSELF,szTmp,sizeof(szTmp));
-					else
-	                    FormatString(IDS_TAGGEDMYSELF,szTmp,sizeof(szTmp));
-				}
-				// Scored by ai.
-				else if( nScorer == -1 )
-				{
-					if( bFragged )
-	                    FormatString(IDS_IWASKILLED,szTmp,sizeof(szTmp));
-				}
-				// Killed by player.
-				else
-				{
-					if( bFragged )
-	                    FormatString(IDS_HEKILLEDME, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nScorer));
-					else
-						FormatString(IDS_HETAGGEDME, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nScorer));
-				}
-
-				g_pChatMsgs->AddMessage(szTmp);
-			}
+				nStr = (nVictim == nScorer) ? 417 : (bByAI ? (eType == DT_ENDLESS_FALL ? 595 : 475) : (bPowerBlock ? 952 : 418));
 			else if (nScorer == nLocalID)
-			{
-				if( bFragged )
-	                FormatString(IDS_IKILLEDHIM, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nVictim));
-				else
-					FormatString(IDS_ITAGGEDHIM, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nVictim));
-
-                g_pLTClient->CPrint(szTmp);
-				g_pChatMsgs->AddMessage(szTmp);//,eType);
-			}
+				nStr = bPowerBlock ? 951 : 419;
 			else
-			{
-				if (nVictim == nScorer)
-				{
-					if( bFragged )
-		                FormatString(IDS_HEKILLEDHIMSELF, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName(nVictim));
-					else
-						FormatString(IDS_HETAGGEDHIMSELF, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName(nVictim));
-				}
-				else if( nScorer == -1 )
-				{
-					if( bFragged )
-	                    FormatString(IDS_HEWASKILLED, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName(nVictim));
-				}
-				else
-				{
-					if( bFragged )
-	                    FormatString(IDS_HEKILLEDHIM, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nScorer), m_ClientInfo.GetPlayerName (nVictim));
-					else
-						FormatString(IDS_HETAGGEDHIM, szTmp,sizeof(szTmp), m_ClientInfo.GetPlayerName (nScorer), m_ClientInfo.GetPlayerName (nVictim));
-				}
+				nStr = (nVictim == nScorer) ? 420 : (bByAI ? 477 : (bPowerBlock ? 950 : 421));
+			if (nStr == 951 || nStr == 952)
+				g_pClientSoundMgr->PlayInterfaceSound("voice\\21010.wav");
 
-                g_pLTClient->CPrint(szTmp);
-				g_pChatMsgs->AddMessage(szTmp);
-			}
+			char szTmp[128] = "";
+			if (nStr == 421 || nStr == 950)
+				FormatRetailText(nStr, szTmp, sizeof(szTmp), szScorer, szVictim);
+			else
+				FormatRetailText(nStr, szTmp, sizeof(szTmp), (nStr == 418 || nStr == 952) ? szScorer : szVictim);
+			g_pLTClient->CPrint(szTmp);
+			g_pChatMsgs->AddMessage(szTmp);
 
             return LTTRUE;
 		}
@@ -2487,7 +2462,7 @@ void CInterfaceMgr::UpdatePlayerStats(uint8 nThing, uint8 nType1,
 
 		case IC_ENERGY_ID :
 		{
-           GetPlayerStats( )->UpdateEnergy((uint32)fAmount);
+           GetPlayerStats( )->UpdateEnergy(fAmount);
 		}
 		break;
 
@@ -2562,6 +2537,9 @@ void CInterfaceMgr::UpdatePlayerStats(uint8 nThing, uint8 nType1,
 			if (nType2 && g_pSubroutineMgr)
 				g_pSubroutineMgr->ResetPrimitives();
 			GetPlayerStats( )->DropInventory((LTBOOL)nType1);
+			// Retail 0x100a66a0: a new life in Derez and Team Derez starts without subroutines.
+			if (IsDerezGame() && g_pSubroutineMgr)
+				g_pSubroutineMgr->ResetMultiplayerInventory();
 		}
 		break;
 
@@ -5983,10 +5961,12 @@ void CInterfaceMgr::Disconnected(uint32 nDisconnectFlag)
 			break;
 		case eDisconnect_WrongPassword:
 			nMsgId = IDS_NETERR_WRONGPASS;
+#ifndef __EMSCRIPTEN__
 			if (g_bLAN)
 				destination = SCREEN_ID_JOIN_LAN;
 			else
 				destination = SCREEN_ID_JOIN;
+#endif
 			break;
 
 		case 0 : // Avoid the warning..
@@ -6047,10 +6027,15 @@ void CInterfaceMgr::ConnectionFailed(uint32 nConnectionError)
 	{
 		if (IsMultiplayerGame())
 		{
+#ifdef __EMSCRIPTEN__
+			// The browser joins from the multiplayer menu. It has no server list.
+			LoadFailed(SCREEN_ID_MULTI);
+#else
 			if (g_bLAN)
 				LoadFailed(SCREEN_ID_JOIN_LAN);
 			else
 				LoadFailed(SCREEN_ID_JOIN);
+#endif
 
 		}
 		else

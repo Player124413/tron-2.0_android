@@ -21,6 +21,10 @@ enum GameType
 	eGameTypeDeathmatch,
 	eGameTypeTeamDeathmatch,
 	eGameTypeDoomsDay,
+	// Retail Tron types 5, 6 and 7 (OBJECT.LTO table 0x102ed85c). The port keeps its own numbers.
+	eGameTypeDiscArena,
+	eGameTypeDiscTournament,
+	eGameTypeMultiplayerLightcycles,
 	g_knNumGameTypes
 };
 
@@ -42,6 +46,11 @@ extern const uint16 g_BandwidthClient[eBandwidth_Custom];
 
 const char* GameTypeToString(GameType eType);
 GameType GameStringTypeToGameType( char const* pszGameType );
+// The retail Tron game type values (OBJECT.LTO table 0x102ed85c): the server query and the server configurations use them.
+// DoomsDay has no retail value: it gives 0xFF.
+uint8 GameTypeToRetail(GameType eType);
+// An unknown retail value gives eGameTypeSingle.
+GameType RetailToGameType(uint8 nRetail);
 
 // Defines...
 
@@ -64,6 +73,7 @@ struct NetClientData
 	char	m_szName[MAX_PLAYER_NAME];
 	char	m_szPlayerGuid[64];
 	uint8	m_ePlayerModelId;
+	uint8	m_nPlayerColor;
 
 };
 

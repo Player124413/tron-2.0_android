@@ -25,9 +25,11 @@
 #include "GameButeMgr.h"
 #include <map>
 #include <string>
+#include <vector>
 #include "ltbasetypes.h"
 #include "ScreenSpriteMgr.h"
 #include "ClientServerShared.h"
+#include "TronMissionButeMgr.h"
 
 #define SUBROUTINE_DEFAULT_FILE		"Attributes\\Subroutines.txt"
 #define SUBROUTINE_MAX_NAME			32
@@ -204,6 +206,9 @@ public:
 	void				ClearPlayerSubroutines();
 	void				AddPlayerSubroutine(PlayerSubroutine *pSub);
 	void				GivePlayerSubroutine(char * name, char * state, char * condition);
+	void				ShowAcquiredMessage(const PlayerSubroutine *pPlayerSub);
+	// Retail CSHELL 0x1009da90: message MID_DISC_ARENA, sub 0x96 (a Deathmatch power-up).
+	void				OnDeathmatchPowerup(uint8 nType);
 	void				RemoveOwnedCopy(const TronSubroutine *pTemplate, bool bForeign, int &nSlot, SubVersion &eVersion);
 	void				RemoveDuplicateCopies();
 	void				RemoveSubroutine(PlayerSubroutine *pSub);
@@ -246,6 +251,10 @@ public:
 	// Primitive functions
 	void				GivePlayerPrimitive(char * name);
 	void				ResetPrimitives();
+	// A respawn or a round end in Derez and Team Derez: no subroutines, and only the hands primitive.
+	void				ResetMultiplayerInventory();
+	// The system memory and the default subroutines of a multiplayer level.
+	void				SetLevelDefaults(std::string sMemory, const std::vector<DefaultSubroutine>& lstSubs, const std::vector<DefaultSubroutine>& lstFreeSubs);
 	bool				DoesPlayerHavePrimitive(char * name);
 
 	// Gameplay-specific functions

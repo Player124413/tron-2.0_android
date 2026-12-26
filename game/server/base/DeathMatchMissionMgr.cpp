@@ -14,6 +14,7 @@
 #include "PlayerObj.h"
 #include "ServerSaveLoadMgr.h"
 #include "MissionButeMgr.h"
+#include "TronMissionButeMgr.h"
 
 extern CVarTrack g_vtNetFriendlyFire;
 
@@ -91,37 +92,6 @@ bool CDeathMatchMissionMgr::Load( ILTMessage_Read& msg, uint32 dwSaveFlags )
 
 // --------------------------------------------------------------------------- //
 //
-//	ROUTINE:	CDeathMatchMissionMgr::Update
-//
-//	PURPOSE:	Frame update.
-//
-// --------------------------------------------------------------------------- //
-
-void CDeathMatchMissionMgr::Update( )
-{
-	//check for end of level...
-
-	//check score limit
-	if ( m_ServerSettings.m_nScoreLimit > 0 && m_fStartTime >= 0.0f )
-	{
-		CPlayerObj::PlayerObjList::const_iterator iter = CPlayerObj::GetPlayerObjList( ).begin( );
-		while( iter != CPlayerObj::GetPlayerObjList( ).end( ))
-		{
-			CPlayerObj* pPlayerObj = *iter;
-			if (pPlayerObj->GetPlayerScore()->GetScore() >= m_ServerSettings.m_nScoreLimit)
-			{
-				g_pLTServer->CPrint("ScoreLimit reached.");
-				NextRound();
-			}
-			iter++;
-		}
-	}
-
-	CServerMissionMgr::Update( );
-}
-
-// --------------------------------------------------------------------------- //
-//
 //	ROUTINE:	CDeathMatchMissionMgr::FinishExitLevel
 //
 //	PURPOSE:	Finish the exitlevel we started.
@@ -167,6 +137,15 @@ bool CDeathMatchMissionMgr::FinishExitLevel( )
 //
 // --------------------------------------------------------------------------- //
 
+// The rules objects end the retail games (CDerezRules, CDiscArenaRules, CLightCycleMPRules) and count the games of a
+// map. The limits of the mission manager must not end the level first.
+void CDeathMatchMissionMgr::DisableMissionLimits(ServerMissionSettings& sms)
+{
+	sms.m_nScoreLimit = 0;
+	sms.m_nTimeLimit = 0;
+	sms.m_nRounds = 1;
+}
+
 bool CDeathMatchMissionMgr::StartGame(ILTMessage_Read& msg )
 {
 
@@ -176,15 +155,13 @@ bool CDeathMatchMissionMgr::StartGame(ILTMessage_Read& msg )
 	sms.m_bUseSkills = false;
 	sms.m_bFriendlyFire = true;
 	sms.m_nRunSpeed = sgo.GetDeathmatch().m_nRunSpeed;
-	sms.m_nScoreLimit = sgo.GetDeathmatch().m_nScoreLimit;
-	sms.m_nTimeLimit = sgo.GetDeathmatch().m_nTimeLimit;
-	sms.m_nRounds = sgo.GetDeathmatch().m_nRounds;
 	sms.m_nFragScore = sgo.GetDeathmatch().m_nFragScore;
 	sms.m_nTagScore = sgo.GetDeathmatch().m_nTagScore;
+	DisableMissionLimits(sms);
 
 	SetServerSettings(sms);
 
-	if( !g_pMissionButeMgr->Init( MISSION_DM_FILE ))
+	if( !g_pTronMissionButeMgr->InitMultiplayer( sgo.m_lstMaps ))
 		return false;
 
 	if( !CServerMissionMgr::StartGame( msg ))
@@ -251,11 +228,9 @@ bool CDeathMatchMissionMgr::HandleMultiplayerOptions( HCLIENT hSender, ILTMessag
 	sms.m_bUseSkills = false;
 	sms.m_bFriendlyFire = true;
 	sms.m_nRunSpeed = sgo.GetDeathmatch().m_nRunSpeed;
-	sms.m_nScoreLimit = sgo.GetDeathmatch().m_nScoreLimit;
-	sms.m_nTimeLimit = sgo.GetDeathmatch().m_nTimeLimit;
-	sms.m_nRounds = sgo.GetDeathmatch().m_nRounds;
 	sms.m_nFragScore = sgo.GetDeathmatch().m_nFragScore;
 	sms.m_nTagScore = sgo.GetDeathmatch().m_nTagScore;
+	DisableMissionLimits(sms);
 
 	SetServerSettings(sms);
 

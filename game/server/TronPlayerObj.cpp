@@ -26,10 +26,18 @@
 #include "LightCycleMgr.h"
 #include "VersionMgr.h"
 #include "GameServerShell.h"
+#include "TronGameServerShell.h"
 #include "MissionButeMgr.h"
 #include "ServerMissionMgr.h"
+#include "DeathmatchPowerupShared.h"
 #include <string>
 #include <vector>
+#include "DiscArenaRules.h"
+#include "DerezRules.h"
+#include "TronMissionButeMgr.h"
+#include "CVarTrack.h"
+
+extern CVarTrack g_vtNetFriendlyFire;
 
 BEGIN_CLASS(CTronPlayerObj)
 END_CLASS_DEFAULT_FLAGS(CTronPlayerObj, CPlayerObj, NULL, NULL, CF_HIDDEN)
@@ -180,6 +188,7 @@ CTronPlayerObj::CTronPlayerObj()
 	m_iPermissionSet = 0;
 	m_byOldPSets = 0;
 	m_nArmorPercentage = 0;
+	m_nDeathmatchPowerups = 0;
 	m_nBuildPoints = 100; // Start the player off with 100 of these, so sayeth Andy.
 	m_nOldBuildPoints = 100;
 	m_bSendPings = false;
@@ -511,18 +520,24 @@ void CTronPlayerObj::Load(ILTMessage_Read *pMsg, uint32 dwLoadFlags)
 //
 // ----------------------------------------------------------------------- //
 
-// Retail 0x10062e00: the client option "Disc auto aims at enemies". In multiplayer, retail replaces a set
-// option with the auto aim setting of the host game. The port host screen does not send that setting.
+// Retail 0x10064637..0x10064695: the client option "Disc auto aims at enemies". In the disc games, the AllowAutoAim
+// setting of the host replaces a set option.
 static bool ReadDiscAutoAim( ILTMessage_Read *pMsg )
 {
-	bool bAutoAim = pMsg->Readbool();
-	static bool s_bLogged = false;
-	if ( bAutoAim && IsMultiplayerGame() && !s_bLogged )
+	if ( !pMsg->Readbool() )
+		return false;
+	ServerGameOptions& options = g_pGameServerShell->GetServerGameOptions();
+	switch ( g_pGameServerShell->GetGameType() )
 	{
-		s_bLogged = true;
-		g_pLTServer->CPrint( "Disc auto aim: the host game has no auto aim setting in the port. The client option is used." );
+		case eGameTypeDeathmatch:
+		case eGameTypeTeamDeathmatch:
+			return options.m_Derez.bAllowAutoAim;
+		case eGameTypeDiscArena:
+		case eGameTypeDiscTournament:
+			return options.m_DiscArena.bAllowAutoAim;
+		default:
+			return true;
 	}
-	return bAutoAim;
 }
 
 void CTronPlayerObj::GetExtraFireMessageInfo( uint8 nWeaponType,
@@ -790,7 +805,9 @@ void CTronPlayerObj::HandleCompile(ILTMessage_Read *pMsg)
 	float fArmor = LTCLAMP(pMsg->Readfloat(), 0.0f, 1.0f);
 	pMsg->Readfloat();
 	pMsg->Readfloat();
-	m_nArmorPercentage = (uint8)(fArmor * 100.0f + 0.5f);
+	// In multiplayer the armor comes from the power-ups (TakeDeathmatchPowerup): retail writes it only there and at a new life.
+	if (!IsMultiplayerGame())
+		m_nArmorPercentage = (uint8)(fArmor * 100.0f + 0.5f);
 
 	for (int i = 0; i < NUM_RATINGS; i++)
 	{
@@ -1299,6 +1316,17 @@ bool CTronPlayerObj::FilterDamage( DamageStruct *pDamageStruct )
 	if ( m_ePPhysicsModel == PPM_LIGHTCYCLE )
 	{
 		return false;
+	}
+
+	// Retail CPlayerObj slot 26 (0x10072b3e): in Disc Arena, without friendly fire, a team mate does no damage.
+	// The retail filter sets an instant damage to 0 and refuses a progressive damage.
+	if ( CDiscArenaRules::Instance() && IsPlayer( pDamageStruct->hDamager ) && pDamageStruct->hDamager != m_hObject
+		&& g_vtNetFriendlyFire.GetFloat() < 1.0f
+		&& CDiscArenaRules::Instance()->AreTeamMates( this, dynamic_cast< CPlayerObj* >( g_pLTServer->HandleToObject( pDamageStruct->hDamager ))))
+	{
+		if ( pDamageStruct->fDuration > 0.0f )
+			return false;
+		pDamageStruct->fDamage = 0.0f;
 	}
 
 	RollInfectedAmmoCorruption( pDamageStruct->eType );
@@ -2097,4 +2125,143 @@ void CTronPlayerObj::GiveIdealLoadout( uint32 nParts )
 			g_pLTServer->CPrint( "Ideal loadout: %d build points.", nBuildPoints );
 		}
 	}
+}
+
+// Retail shell slot 27 (0x1005ecd3) gives each player death to the Disc Arena rules.
+void CTronPlayerObj::HandleDead(LTBOOL bRemoveObj)
+{
+	const bool bWasDead = (GetState() == PS_DEAD);
+	CPlayerObj::HandleDead(bRemoveObj);
+	if (!bWasDead && GetState() == PS_DEAD && CDiscArenaRules::Instance())
+		CDiscArenaRules::Instance()->OnPlayerDeath(this);
+	// Retail 0x100defd0: the team score of a death in Derez and Team Derez.
+	if (!bWasDead && GetState() == PS_DEAD && CDerezRules::Instance())
+		CDerezRules::Instance()->OnPlayerDeath(this);
+	if (!bWasDead && GetState() == PS_DEAD)
+		ClearDeathmatchPowerups();
+}
+
+static const TRONMISSION* GetCurrentTronMission()
+{
+	return static_cast<const TRONMISSION*>(g_pMissionButeMgr->GetMission(g_pServerMissionMgr->GetCurrentMission()));
+}
+
+// Retail 0x100683e0: each new life in Derez and Team Derez starts with the default subroutines of the level.
+void CTronPlayerObj::AcquireLevelSubroutines()
+{
+	const TRONMISSION* pMission = GetCurrentTronMission();
+	if (!pMission)
+		return;
+	for (size_t i = 0; i < pMission->lstDefaultSubs.size(); i++)
+		AcquireSubroutine(pMission->lstDefaultSubs[i].sName.c_str(), pMission->lstDefaultSubs[i].sVersion.c_str(), "normal");
+}
+
+// Retail 0x1005dec0 (message 0xc1): the system memory of the level. Disc Arena and Disc Tournament also give the default
+// subroutines here, and the client puts them into the memory. The second list is not installed. Retail sends subroutine ids; the port server has no
+// subroutine table, so it sends the names.
+void CTronPlayerObj::SendLevelDefaults()
+{
+	const TRONMISSION* pMission = GetCurrentTronMission();
+	if (!pMission || !GetClient())
+		return;
+	const std::vector<DefaultSubroutine> lstNone;
+	const CTronGameServerShell* pShell = dynamic_cast<const CTronGameServerShell*>(g_pGameServerShell);
+	const std::vector<DefaultSubroutine>* aLists[] = { CDiscArenaRules::Instance() ? &pMission->lstDefaultSubs : &lstNone, pShell ? &pShell->GetLevelSubroutines() : &lstNone };
+	CAutoMessage cMsg;
+	cMsg.Writeuint8(MID_LEVEL_DEFAULTS);
+	cMsg.WriteString(pMission->szSystemMemory);
+	for (const std::vector<DefaultSubroutine>* pList : aLists)
+	{
+		cMsg.Writeuint8((uint8)pList->size());
+		for (const DefaultSubroutine& sub : *pList)
+		{
+			cMsg.WriteString(sub.sName.c_str());
+			cMsg.WriteString(sub.sVersion.c_str());
+		}
+	}
+	g_pLTServer->SendToClient(cMsg.Read(), GetClient(), MESSAGE_GUARANTEED);
+}
+
+// Retail slot 130 (0x10068260) clears the inventory (0x10078140) and gives the loadout only at a team
+// start point, or at a spectator point if DiscsInSpectator is on. This is the clear without the loadout.
+void CTronPlayerObj::RemoveArenaWeapons()
+{
+	if (!m_pPlayerAttachments)
+		return;
+	m_pPlayerAttachments->ResetAllWeapons();
+	if (GetClient())
+	{
+		CAutoMessage cMsg;
+		cMsg.Writeuint8(MID_PLAYER_INFOCHANGE);
+		cMsg.Writeuint8(IC_RESET_INVENTORY_ID);
+		cMsg.Writeuint8(1);
+		cMsg.Writeuint8(1);
+		cMsg.Writefloat(0.0f);
+		g_pLTServer->SendToClient(cMsg.Read(), GetClient(), MESSAGE_GUARANTEED);
+	}
+}
+
+// Retail 0x10069860: the effect of a Deathmatch power-up. A download fills the health, the energy
+// or both at each touch. The player takes each other type one time for each life (bit 1 << type).
+bool CTronPlayerObj::TakeDeathmatchPowerup(int nType)
+{
+	if (nType < 0 || nType >= DMPowerup::kNumTypes)
+		return false;
+
+	const bool bHealth = (nType == DMPowerup::kHealthDownload || nType == DMPowerup::kPowerDownload);
+	const bool bEnergy = (nType == DMPowerup::kEnergyDownload || nType == DMPowerup::kPowerDownload);
+	if (bHealth || bEnergy)
+	{
+		if (bHealth)
+			m_damage.SetHitPoints(m_damage.GetMaxHitPoints());
+		if (bEnergy)
+			m_damage.SetEnergy(m_damage.GetMaxEnergy());
+		return true;
+	}
+
+	const uint32 nBit = 1u << nType;
+	if (m_nDeathmatchPowerups & nBit)
+		return true;
+
+	if (nType <= DMPowerup::kLastWeapon)
+	{
+		// The energy goes up to the minimum that the weapon needs (ammo +0x18).
+		const WEAPON* pWeapon = g_pWeaponMgr->GetWeapon(DMPowerup::kWeaponNames[nType]);
+		const AMMO* pAmmo = pWeapon ? g_pWeaponMgr->GetAmmo(pWeapon->nDefaultAmmoId) : LTNULL;
+		if (!pAmmo)
+			g_pLTServer->CPrint("TakeDeathmatchPowerup: no weapon or ammo %s. The energy does not change.", DMPowerup::kWeaponNames[nType]);
+		else if (m_damage.GetEnergy() < pAmmo->fEnergyRequiredMin)
+			m_damage.SetEnergy(pAmmo->fEnergyRequiredMin);
+	}
+	else if (nType <= DMPowerup::kBaseDamping)
+	{
+		// Retail adds 0.1, 0.2, 0.07, 0.08 and 0.05 to the armor fraction.
+		static const uint8 kArmor[] = { 10, 20, 7, 8, 5 };
+		m_nArmorPercentage = (uint8)LTMIN(100, m_nArmorPercentage + kArmor[nType - DMPowerup::kSubmask]);
+	}
+
+	m_nDeathmatchPowerups |= nBit;
+	g_pLTServer->CPrint("TakeDeathmatchPowerup: %s takes %s (armor %d, energy %.0f).", GetNetUniqueName(),
+		DMPowerup::kTypeNames[nType], (int)m_nArmorPercentage, m_damage.GetEnergy());
+
+	if (GetClient())
+	{
+		CAutoMessage cMsg;
+		cMsg.Writeuint8(MID_DISC_ARENA);
+		cMsg.Writeuint8(DMPowerup::kPickupSub);
+		cMsg.Writeuint8((uint8)nType);
+		g_pLTServer->SendToClient(cMsg.Read(), GetClient(), MESSAGE_GUARANTEED);
+	}
+	return true;
+}
+
+// Retail clears the power-up bits (0x10076857) and the armor (0x1006843e) for a new life.
+// In single player the armor comes from the compile, so it stays.
+void CTronPlayerObj::ClearDeathmatchPowerups()
+{
+	if (!m_nDeathmatchPowerups)
+		return;
+	m_nDeathmatchPowerups = 0;
+	if (IsMultiplayerGame())
+		m_nArmorPercentage = 0;
 }
