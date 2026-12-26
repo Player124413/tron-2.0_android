@@ -170,7 +170,7 @@ is `NoTitleBar.Fullscreen`: the game draws every pixel.
 ## Touch controls
 
 The left stick supplies directional movement; the primary buttons are fire, jump, use and pause.
-`•••` opens the situational controls (including reload, weapon selection, defence, camera and zoom).
+The on-screen controls remain visible during gameplay; the former `•••` panel has been removed. Some buttons can still be hidden or rearranged in the touch-layout editor.
 Those actions use drawn symbols; the six dialogue choices stay numbered. Zoom is sent as a single
 native zoom command per tap and the icon marks the selected toggle state. The game only zooms when the
 current weapon or installed subroutine supports it, so the control can have no effect in a tutorial
@@ -290,6 +290,6 @@ Android will not update an existing installation signed by a different key. Prev
 
 ### Compact controls and universal APK
 
-The default in-game view keeps movement, fire, jump, use, pause, crouch and defend/block visible. Tap **•••** for choices 1–6, holster, mission/tasks, separate zoom in/out, quick save/load, disc-attack modifier and other less frequent controls; tap it again to close. While holding Fire, drag that finger to steer a guided disc. F1 remains available on the Tron Level interface. The same editor still moves, resizes and hides controls. With **Touch controls: OFF** in the launcher, gameplay touch input and overlay are disabled, but touchscreen taps still work in game menus.
+The in-game view now shows all touch actions together: movement, fire, jump, use, pause, crouch, defend/block, weapon controls, tasks, zoom, quick save/load, disc modifier and choices. The former **•••** toggle is removed. While holding Fire, drag that finger to steer a guided disc. F1 remains available on the Tron Level interface. The same editor still moves, resizes and hides controls. With **Touch controls: OFF** in the launcher, gameplay touch input and overlay are disabled, but touchscreen taps still work in game menus.
 
 The standard Android build now packages both `arm64-v8a` and `armeabi-v7a` into one APK and verifies all required native modules for each ABI. ARMv7 has compiled but still needs testing on a 32-bit device. The same signing-certificate requirement for updates described above remains in force.

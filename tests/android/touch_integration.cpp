@@ -79,28 +79,25 @@ int main() {
     check(actions[COMMAND_ID_FORWARD] && actions[COMMAND_ID_FIRING],"21:9 stick and fire");
     finger(SDL_FINGERUP,6,.24f/aspect,.60f);
     finger(SDL_FINGERUP,7,(aspect-.18f)/aspect,.66f);
-    // Next weapon is also an extra action: hide it with the panel closed.
+    // All controls, including weapon selection, reload and dialogue choices, are active together.
     finger(SDL_FINGERDOWN,79,(aspect-.85f)/aspect,.65f); finger(SDL_FINGERUP,79,(aspect-.85f)/aspect,.65f);
     for(auto &v:actions) v=0;
     lt_android_touch_actions(actions);
-    check(!actions[COMMAND_ID_NEXT_WEAPON],"next weapon hidden with compact controls");
-    // Situational buttons such as reload stay hidden until the compact panel is opened.
+    check(actions[COMMAND_ID_NEXT_WEAPON],"next weapon visible without the three-dot panel");
     finger(SDL_FINGERDOWN,80,(aspect-.18f)/aspect,.39f); finger(SDL_FINGERUP,80,(aspect-.18f)/aspect,.39f);
     for(auto &v:actions) v=0;
     lt_android_touch_actions(actions);
-    check(!actions[COMMAND_ID_RELOAD],"reload hidden with compact controls");
-    // Extra actions must not fire while the compact panel is closed.
+    check(actions[COMMAND_ID_RELOAD],"reload visible without the three-dot panel");
     finger(SDL_FINGERDOWN,8,.55f/aspect,.16f); finger(SDL_FINGERUP,8,.55f/aspect,.16f);
     for(auto &v:actions) v=0;
     lt_android_touch_actions(actions);
-    check(!actions[COMMAND_ID_CHOOSE_1],"closed panel ignores choices");
-    // F1 stays available with the compact panel closed and sends a complete keyboard tap.
+    check(actions[COMMAND_ID_CHOOSE_1],"choice visible without the three-dot panel");
+    // F1 remains visible and sends a complete keyboard tap.
     events.clear();
     finger(SDL_FINGERDOWN,90,.40f/aspect,.16f); finger(SDL_FINGERUP,90,.40f/aspect,.16f);
     check(events.size()==2 && events[0].type==SDL_KEYDOWN && events[0].key.keysym.scancode==SDL_SCANCODE_F1 &&
         events[0].key.keysym.sym==SDLK_F1 && events[1].type==SDL_KEYUP && events[1].key.keysym.scancode==SDL_SCANCODE_F1,
-        "F1 stays visible and sends a complete SDL F1 press while the panel is closed");
-    finger(SDL_FINGERDOWN,9,.27f/aspect,.16f); finger(SDL_FINGERUP,9,.27f/aspect,.16f);
+        "F1 is always visible and sends a complete SDL F1 press");
     // The six decision buttons deliver distinct retail commands, including taps shorter than a frame.
     for(int i=0;i<6;i++) {
         float x=(.55f+i*.14f)/aspect;
@@ -122,12 +119,12 @@ int main() {
     for(auto &v:actions) v=0;
     lt_android_touch_actions(actions);
     check(actions[COMMAND_ID_ZOOM_IN] && !Java_org_tron2_android_TronActivity_nativeZoomOn(nullptr,nullptr),"second zoom tap turns indicator off");
-    // On 16:9 the sixth choice overlaps SUBS; the open panel must take precedence.
+    // On 16:9 the sixth choice overlaps SUBS; choices must still take precedence.
     windowWidth=1800; windowHeight=1000; lt_android_touch_update(reinterpret_cast<SDL_Window*>(1));
     finger(SDL_FINGERDOWN,29,1.25f/1.8f,.16f); finger(SDL_FINGERUP,29,1.25f/1.8f,.16f);
     for(auto &v:actions) v=0;
     lt_android_touch_actions(actions);
-    check(actions[COMMAND_ID_CHOOSE_6] && !actions[COMMAND_ID_SUBROUTINE_MENU],"panel priority on 16:9");
+    check(actions[COMMAND_ID_CHOOSE_6] && !actions[COMMAND_ID_SUBROUTINE_MENU],"choice priority on 16:9");
     windowWidth=2520; windowHeight=1080; lt_android_touch_update(reinterpret_cast<SDL_Window*>(1));
     events.clear();
     finger(SDL_FINGERDOWN,30,.45f/aspect,.32f); finger(SDL_FINGERUP,30,.45f/aspect,.32f);

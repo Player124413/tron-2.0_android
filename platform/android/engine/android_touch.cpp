@@ -34,7 +34,7 @@ Control controls[count] = {
 std::mutex configMutex;
 Control requested[count];
 bool configPending=false, touchEnabled=true, requestedEnabled=true;
-std::atomic<bool> show{false}, expanded{false}, showF1InInterface{false};
+std::atomic<bool> show{false}, showF1InInterface{false};
 bool applyConfig() {
     std::lock_guard<std::mutex> lock(configMutex);
     if (!configPending) return false;
@@ -130,22 +130,23 @@ void down(const SDL_TouchFingerEvent &e) {
         for (const Finger &existing : fingers) if (existing.kind == Stick) return;
         f.kind=Stick; updateStick(e.x,e.y);
     } else {
-        // The toggle always wins; when the panel is open, its controls win over
-        // overlapping primary controls on narrower screens.
+        // The old three-dot control occupied slot 21. Keep that slot reserved so saved
+        // layouts remain compatible, but every actual action button is now always available.
+        // Check the added utility row first, then the original controls.
         for (unsigned pass=0; pass<3; ++pass) {
-          for (unsigned i=1; i<count; ++i) {
-            const bool extra=secondary(i);
-            if ((pass==0 && i!=21) || (pass==1 && (i==21 || !extra)) ||
-                (pass==2 && (i==21 || extra))) continue;
-            const Control &c=controls[i];
-            if (!c.enabled || (extra && !expanded.load()) || !circle(x,y,controlX(c,aspect),controlY(c),c.r)) continue;
-            if (i==21) { expanded.store(!expanded.load()); return; }
-            if (i==5) { f.kind=Pause; key(SDL_SCANCODE_ESCAPE,true); }
-            else if (i==20) { f.kind=Skip; key(SDL_SCANCODE_SPACE,true); }
-            else if (i==22) { f.kind=F1; key(SDL_SCANCODE_F1,true); }
-            else { f.kind=Button; f.action=controlBit(i); setAction(f.action,true); }
-            fingers.push_back(f); return;
-          }
+            for (unsigned i=1; i<count; ++i) {
+                const bool utility = i>=23 && i<=29;
+                const bool choice = i>=11 && i<=16;
+                if (i==21 || (pass==0 && !utility) || (pass==1 && !choice) ||
+                    (pass==2 && (utility || choice))) continue;
+                const Control &c=controls[i];
+                if (!c.enabled || !circle(x,y,controlX(c,aspect),controlY(c),c.r)) continue;
+                if (i==5) { f.kind=Pause; key(SDL_SCANCODE_ESCAPE,true); }
+                else if (i==20) { f.kind=Skip; key(SDL_SCANCODE_SPACE,true); }
+                else if (i==22) { f.kind=F1; key(SDL_SCANCODE_F1,true); }
+                else { f.kind=Button; f.action=controlBit(i); setAction(f.action,true); }
+                fingers.push_back(f); return;
+            }
         }
     }
     fingers.push_back(f);
@@ -182,7 +183,7 @@ extern "C" void lt_android_touch_update(SDL_Window *window) {
     if (active!=last) {
         if (active) showF1InInterface.store(false);
         else if (last) showF1InInterface.store(touchEnabled);
-        releaseAll(); expanded.store(false); last=active;
+        releaseAll(); last=active;
         fprintf(stderr,"LTTOUCH: mode=%s %dx%d\n",active?"game":"menu",width,height);
     }
     show.store(active && touchEnabled,std::memory_order_relaxed);
@@ -217,7 +218,6 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_tron2_android_TronActivity_native
 extern "C" JNIEXPORT jboolean JNICALL Java_org_tron2_android_TronActivity_nativeShowF1(JNIEnv *,jclass) {
     return (show.load(std::memory_order_relaxed) || showF1InInterface.load()) ? JNI_TRUE : JNI_FALSE;
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_org_tron2_android_TronActivity_nativeExpanded(JNIEnv *,jclass) { return expanded.load() ? JNI_TRUE : JNI_FALSE; }
 extern "C" JNIEXPORT jint JNICALL Java_org_tron2_android_TronActivity_nativeStickX(JNIEnv *,jclass) { return stickX1000.load(); }
 extern "C" JNIEXPORT jint JNICALL Java_org_tron2_android_TronActivity_nativeStickY(JNIEnv *,jclass) { return stickY1000.load(); }
 extern "C" JNIEXPORT jboolean JNICALL Java_org_tron2_android_TronActivity_nativeZoomOn(JNIEnv *,jclass) { return zoomOn.load() ? JNI_TRUE : JNI_FALSE; }
